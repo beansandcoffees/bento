@@ -1,0 +1,15 @@
+# SwiftPM
+.build/
+.swiftpm/
+
+# Build artifacts (generated .app bundles and intermediate output)
+build/
+DerivedData/
+*.DerivedData
+
+# Xcode user data (in case an Xcode project is added later)
+xcuserdata/
+*.xcodeproj/xcuserdata/
+
+# macOS
+.DS_Store
