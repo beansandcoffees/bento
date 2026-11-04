@@ -24,6 +24,10 @@ public final class MusicLibraryViewModel: ObservableObject {
     private let metadataReader = TrackMetadataReader()
     private var scanTasks: [UUID: Task<Void, Never>] = [:]
 
+    /// M3 hook (D1): invoked whenever a source is removed. The playback layer
+    /// uses it to stop or continue playback per the approved product rules.
+    public var onSourceRemoved: (@MainActor (UUID) -> Void)?
+
     public init() {}
 
     /// All tracks across sources for table display (stable, name-sorted).
@@ -73,6 +77,7 @@ public final class MusicLibraryViewModel: ObservableObject {
         sources.removeAll { $0.id == id }
         tracks[id] = nil
         scanStates[id] = nil
+        onSourceRemoved?(id)
     }
 
     // MARK: - Scan pipeline
