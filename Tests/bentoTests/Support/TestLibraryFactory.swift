@@ -111,6 +111,40 @@ enum TestLibraryFactory {
         try data.write(to: url)
     }
 
+    /// An mp3 fixture carrying an ID3v2.4 frame set *including* an APIC
+    /// (artwork) frame with embedded PNG data — a lightweight, hand-crafted
+    /// artwork fixture that needs no media-generation pipeline.
+    static func writeID3ArtworkMP3(
+        _ url: URL,
+        title: String,
+        png: Data
+    ) throws {
+        // APIC payload (v2.4): encoding + MIME + picture type + description + bytes.
+        var apic = Data([0x03])                       // UTF-8 text encoding
+        apic.append(Data("image/png".utf8))
+        apic.append(0x00)
+        apic.append(contentsOf: [0x03])               // front cover
+        apic.append(0x00)                             // empty description
+        apic.append(png)
+
+        var frames = Data()
+        frames.append(tagFrame(identifier: "TIT2", content: Data([0x03]) + title.data(using: .utf8)!))
+        frames.append(tagFrame(identifier: "APIC", content: apic))
+
+        var tag = Data("ID3".utf8)
+        tag.append(contentsOf: [0x04, 0x00, 0x00])    // version 2.4, no flags
+        tag.append(syncsafe(frames.count))
+        tag.append(frames)
+
+        // Same dummy MPEG-1 Layer III frame as the tag-only fixture.
+        var audio = Data([0xFF, 0xFB, 0x90, 0xC0])
+        audio.append(Data(repeating: 0x00, count: 413))
+
+        var data = tag
+        data.append(audio)
+        try data.write(to: url)
+    }
+
     private static func tagFrame(identifier: String, content: Data) -> Data {
         var frame = Data(identifier.utf8.prefix(4))
         var size = UInt32(content.count).bigEndian

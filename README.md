@@ -19,6 +19,14 @@ or deletes source music.
   bar (replacing the former footer; track count and actions stayed).
   Playback stops at the end of the queue; removing a source that plays
   stops audio (D1); rescans never interrupt playback.
+- **M4** – Two-column layout: the main window's left column holds the music
+  sources (top) and a dedicated Now Playing section (bottom) that integrates
+  ALL playback controls — the former bottom player bar was retired. The right
+  column (≈70 %, min 240/max 380 pt left) keeps the native track table as
+  primary content with a subtle playing/paused/loading indicator in the
+  first column. Embedded album artwork loads on demand for the current track
+  only (AVFoundation + ImageIO thumbnails off the main thread, bounded
+  in-memory cache, generic placeholder when absent); scans stay artwork-free.
 
 ## Build & Launch
 
@@ -63,9 +71,11 @@ ordering/navigation, playback state transitions, seeking with clamping,
 end-of-track behavior, automatic skipping of missing/unplayable tracks with
 anti-loop protection, source removal during playback, stale-operation
 invalidation, real AVPlayer fixture playback (wav/aiff/caf/m4a-AAC/m4a-ALAC),
-and source-file integrity for both scans and playback (provably read-only).
+source-file integrity for both scans and playback (provably read-only),
+on-demand artwork extraction (ID3 APIC fixture, bounded thumbnails, corrupt
+payload tolerance), and artwork-store stale-load invalidation plus caching.
 
-## Architecture (M2 + M3)
+## Architecture (M2 + M3 + M4)
 
 ```
 Sources/BentoCore/   testable core (models, access, discovery, metadata, ViewModel)
@@ -82,15 +92,24 @@ orchestration, concurrency-capped metadata reads) → `PlaybackViewModel`
 `AudioPlaybackEngine` (small protocol; `AVPlayerPlaybackEngine` wraps one
 `AVPlayer` with async asset preparation and per-item observers).
 
-## Current limitations (M2/M3)
+M4 playback presentation: `LibraryView` renders a GeometryReader-sized
+two-column layout — left column = `SourceSectionView` + `NowPlayingView`
+(controls relocated from the retired `PlayerBarView`, shared
+`PlaybackViewModel`), right column = the native `Table` in `TrackListView`
+with a first-column playing indicator. Artwork flows
+`TrackArtworkLoader` (AVFoundation + ImageIO, off-main, bounded thumbnails)
+→ `NowPlayingArtworkStore` (@MainActor, session-token invalidation, small
+in-memory cache) → `NowPlayingView`.
+
+## Current limitations (M2–M4)
 
 - Development build is **not sandboxed**; folder access comes from the user's
   explicit choice in the native open panel. Security-scoped bookmarks are a
   future milestone (once sandboxing ships) — none of that infrastructure is
   stubbed in the code.
 - Sources, tracks and the playback queue are not stored between launches.
-- Table UI and player bar are functional placeholders; the final design is
-  created in Figma.
+- Table, source list and Now Playing are functional placeholders; the final
+  design is created in Figma.
 - Network mounts (NAS) work through the same code path (playback included)
   but were not tested on real hardware in development.
 - Verified playback formats (automated fixtures): WAV, AIFF, CAF (PCM),
@@ -98,11 +117,16 @@ orchestration, concurrency-capped metadata reads) → `PlaybackViewModel`
   AVFoundation and discoverable, but real-file playback of FLAC, raw AAC
   (ADTS) and exotic CAF variants still needs manual verification with real
   files; undecodable content fails gracefully (visible error + auto-skip).
+- Artwork support follows AVFoundation's `.commonIdentifierArtwork` mapping
+  (verified automated: ID3v2 APIC/PNG in mp3). Unsupported or corrupt
+  embedded artwork falls back to a generic placeholder. No external artwork
+  download, ever.
 - Space toggles play/pause via the window-wide keyboard shortcut on the play
   button; focused text fields natively take precedence. Global media keys,
   mini-player and crossfade are explicitly out of scope for M3.
 - Toolchain note: this machine's Command Line Tools (SDK macOS 27.0) ship
-  without `libSwiftUIMacros.dylib`, so `@State` cannot compile — the player
-  bar and table selection use equivalent `@StateObject`-backed stores
-  instead. Reinstalling CLT (full Xcode or a fresh CLT version) restores
-  plain `@State`; the views can then be migrated back trivially.
+  without `libSwiftUIMacros.dylib`, so `@State` cannot compile — the
+  Now Playing/playing indicator logic and table selection use equivalent
+  `@StateObject`-backed stores instead. Reinstalling CLT (full Xcode or a
+  fresh CLT version) restores plain `@State`; the views can then be migrated
+  back trivially.

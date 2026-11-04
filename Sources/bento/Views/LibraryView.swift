@@ -1,47 +1,56 @@
 import SwiftUI
 import BentoCore
 
-/// Main browsing area for one or more session sources.
+/// Main browsing area (M4): two-column layout inside the single main window.
+///
+/// Left column (≈30 % of the window width, clamped to 240–380 pt):
+/// - Music sources (upper section, own scroll view).
+/// - Now Playing with ALL playback controls (lower section). The former
+///   bottom `PlayerBarView` was retired as a visible component; its control
+///   logic moved into `NowPlayingView`.
+///
+/// Right column (≈70 %, all remaining space):
+/// - The native track table as the PRIMARY content: it expands dynamically
+///   with the window and reaches the right content edge with no additional
+///   right sidebar and no artificial width cap.
+///
+/// No draggable split divider in M4; the proportion is derived from the
+/// window width on every layout pass.
+///
 /// Placeholder-layout only; the final design will come from Figma.
-/// Since M3 the bottom row is the compact player bar: playback controls,
-/// track count and source actions are preserved from the former footer.
 struct LibraryView: View {
     @ObservedObject var viewModel: MusicLibraryViewModel
     @ObservedObject var playback: PlaybackViewModel
 
     var body: some View {
-        VStack(spacing: 0) {
-            sourceBar
-            Divider()
-            trackArea
-            Divider()
-            PlayerBarView(viewModel: playback)
+        GeometryReader { geometry in
+            HStack(spacing: 0) {
+                // Left column: sources (top) + Now Playing incl. controls
+                // (bottom). `fixedSize` pins Now Playing to its content
+                // height so the source list keeps the flexible remainder
+                // (and scrolls there when tight).
+                VStack(spacing: 0) {
+                    SourceSectionView(viewModel: viewModel)
+                    Divider()
+                    NowPlayingView(viewModel: playback)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .frame(width: Self.leftColumnWidth(for: geometry.size.width))
+
+                Divider()
+
+                // Right column: the track table fills all remaining space.
+                trackArea
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    // MARK: - Source chips
-
-    private var sourceBar: some View {
-        HStack(spacing: 10) {
-            ForEach(viewModel.sources) { source in
-                SourceChipView(
-                    source: source,
-                    scanState: viewModel.scanStates[source.id] ?? .idle,
-                    onRescan: { viewModel.rescan(sourceID: source.id) },
-                    onCancelScan: { viewModel.cancelScan(sourceID: source.id) },
-                    onRemove: { viewModel.removeSource(id: source.id) }
-                )
-            }
-            Spacer(minLength: 0)
-            Text("\(viewModel.totalTrackCount) track\(viewModel.totalTrackCount == 1 ? "" : "s")")
-                .foregroundStyle(.secondary)
-            Button { viewModel.addSource() } label: {
-                Label("Add Music Folder…", systemImage: "plus.circle")
-            }
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
+    /// ≈30 % of the window width, clamped to 240–380 pt so the table keeps
+    /// most of the horizontal space at every supported window size.
+    static func leftColumnWidth(for totalWidth: CGFloat) -> CGFloat {
+        guard totalWidth.isFinite, totalWidth > 0 else { return 260 }
+        return min(max(totalWidth * 0.30, 240), 380)
     }
 
     // MARK: - Track area switch
@@ -51,15 +60,25 @@ struct LibraryView: View {
         if let primarySource = viewModel.sources.first,
            let state = viewModel.scanStates[primarySource.id] {
             ZStack {
-                TrackListView(tracks: viewModel.allTracks, onPlay: playTrack)
-                    .opacity(tracksVisible(with: state) ? 1 : 0)
+                TrackListView(
+                    tracks: viewModel.allTracks,
+                    onPlay: playTrack,
+                    playingTrackID: playback.currentTrack?.id,
+                    playbackState: playback.state
+                )
+                .opacity(tracksVisible(with: state) ? 1 : 0)
 
                 if !tracksVisible(with: state) {
                     trackAreaState(state)
                 }
             }
         } else {
-            TrackListView(tracks: viewModel.allTracks, onPlay: playTrack)
+            TrackListView(
+                tracks: viewModel.allTracks,
+                onPlay: playTrack,
+                playingTrackID: playback.currentTrack?.id,
+                playbackState: playback.state
+            )
         }
     }
 
@@ -139,72 +158,6 @@ struct LibraryView: View {
     }
 }
 
-// MARK: - Source chip
-
-/// Compact source representation: name, status, rescan/cancel/remove actions.
-/// Removal drops only the reference — source files are never touched.
-struct SourceChipView: View {
-    let source: MusicSource
-    let scanState: ScanState
-    let onRescan: () -> Void
-    let onCancelScan: () -> Void
-    let onRemove: () -> Void
-
-    var body: some View {
-        HStack(spacing: 6) {
-            statusSymbol
-            Text(source.name)
-                .lineLimit(1)
-                .help(source.url.path)
-            Menu {
-                Button("Rescan", action: onRescan)
-                if isScanning {
-                    Button("Cancel Scan", action: onCancelScan)
-                        .disabled(!isScanning)
-                    Divider()
-                }
-                Button("Remove Source", role: .destructive, action: onRemove)
-            } label: {
-                Image(systemName: "ellipsis.circle")
-            }
-            .fixedSize()
-            .menuStyle(.borderlessButton)
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 5)
-        .background(.quaternary, in: .capsule)
-    }
-
-    private var isScanning: Bool {
-        if case .scanning = scanState { return true }
-        return false
-    }
-
-    @ViewBuilder
-    private var statusSymbol: some View {
-        switch scanState {
-        case .scanning:
-            ProgressView()
-                .controlSize(.small)
-        case .completed:
-            Image(systemName: "checkmark.circle.fill")
-                .foregroundStyle(.secondary)
-        case .failed:
-            Image(systemName: "exclamationmark.triangle.fill")
-                .foregroundStyle(.secondary)
-        case .unavailable:
-            Image(systemName: "externaldrive.badge.exclamationmark")
-                .foregroundStyle(.secondary)
-        case .cancelled:
-            Image(systemName: "slash.circle")
-                .foregroundStyle(.secondary)
-        case .idle:
-            Image(systemName: "circle")
-                .foregroundStyle(.secondary)
-        }
-    }
-}
-
 // MARK: - Track table
 
 /// Native table of discovered tracks. Missing values show an em dash.
@@ -216,6 +169,12 @@ struct SourceChipView: View {
 /// receive its double-click events. Keyboard support beyond native arrow
 /// navigation is out of scope for M3.
 ///
+/// M4: a subtle first column marks the *playing* track — a speaker icon
+/// while playing, a pause icon while paused, a spinner while loading, and
+/// nothing once stopped or failed (no misleading active-playback hint).
+/// This is independent of the row *selection*: clicking another row never
+/// moves the indicator, and automatic queue advancement updates it.
+///
 /// Note: selection is stored via a small `@StateObject` holder instead of
 /// `@State` because the installed Command Line Tools lack the
 /// `SwiftUIMacros` plugin that `@State` requires in the macOS 27 SDK.
@@ -223,6 +182,11 @@ struct TrackListView: View {
     let tracks: [Track]
     /// Playback trigger for the double-click path.
     let onPlay: (Track) -> Void
+    /// ID of the currently playing/paused/loading track (nil = none);
+    /// display-only derivative of the shared playback state (M4).
+    let playingTrackID: Track.ID?
+    /// Shared playback state; selects the indicator's icon.
+    let playbackState: PlaybackState
 
     @StateObject private var selection = TableRowSelection()
 
@@ -231,6 +195,10 @@ struct TrackListView: View {
             get: { selection.id },
             set: { selection.id = $0 }
         )) {
+            TableColumn("") { track in
+                playingIndicator(for: track)
+            }
+            .width(26)
             TableColumn("Title", value: \.displayTitle)
             TableColumn("Artist") { Text($0.artist ?? "—") }
                 .width(min: 90, ideal: 150)
@@ -254,6 +222,30 @@ struct TrackListView: View {
             }
         }
     }
+
+    /// Native, unobtrusive indicator; only the playing track shows anything.
+    @ViewBuilder
+    private func playingIndicator(for track: Track) -> some View {
+        if track.id == playingTrackID {
+            switch playbackState {
+            case .playing:
+                Image(systemName: "speaker.wave.2.fill")
+                    .help("Playing")
+            case .paused:
+                Image(systemName: "pause.fill")
+                    .foregroundStyle(.secondary)
+                    .help("Paused")
+            case .loading:
+                ProgressView()
+                    .controlSize(.mini)
+            case .stopped, .failed:
+                // No misleading active-playback hint once stopped or failed.
+                Color.clear
+            }
+        } else {
+            Color.clear
+        }
+    }
 }
 
 /// Table row selection holder (see the view's toolchain note above).
@@ -264,45 +256,29 @@ final class TableRowSelection: ObservableObject {
 
 // MARK: - Double-click bridge (AppKit)
 
-/// Minimal AppKit bridge for reliable double-click detection on the native
-/// SwiftUI `Table` (M3).
+/// Double-click bridge onto the native SwiftUI `Table`'s `NSTableView`
+/// (M4 fix; revised from the M3 event-monitor approach).
 ///
 /// Why this exists: SwiftUI gesture modifiers (`TapGesture`, `.onTapGesture`,
-/// `.simultaneousGesture`) do not reliably receive events from a `Table`'s
-/// underlying `NSTableView` on macOS — the double click was silently dropped,
-/// so playback never received its start signal. This bridge watches native
-/// double-clicks with a *local event monitor*, hit-tests the stock
-/// `NSTableView` under the cursor and maps the clicked row back onto the
-/// track list.
+/// `.simultaneousGesture`) do not reliably receive events from a
+/// `Table`'s underlying `NSTableView` on macOS, so a custom trigger is
+/// required for double-click-to-play behaviour. The bridge therefore
+/// configures the table's native `target`/`doubleAction` pair — the row is
+/// then resolved by AppKit itself (`clickedRow`), which is robust across the
+/// two-column layout, scrolled viewports and the hosting view's coordinate
+/// details.
 ///
-/// Behaviour contract:
-/// - Events are **never consumed** (`return event`), so single-click
-///   selection, native arrow-key navigation and every other control remain
-///   untouched.
-/// - The `NSTableView` itself is never reconfigured (no `target`/`action`/
-///   `doubleAction` overrides, no delegate changes).
-/// - The clicked *row* is the source of truth for which track plays — the
-///   selection binding is deliberately not consulted there, so a stale or
-///   purely visual selection can never resolve the wrong track.
-/// - Double-clicks outside a valid row are ignored. The app currently has
-///   exactly one `NSTableView` (the track table).
-/// - Starting playback on an already-playing row is permitted: a new explicit
-///   request is a fresh queue snapshot (documented M3 rule), and
-///   `PlaybackViewModel` invalidates pending stale operations itself.
-/// - Keyboard interactions are deliberately **not** handled here: the
-///   experimental Return-to-play shortcut was removed from M3, because a
-///   SwiftUI key equivalent never reaches this view while the native table
-///   owns focus, and Return handling through the monitor route kept
-///   producing the macOS system beep. Native keyboard revisit is a future
-///   milestone.
+/// See the full behaviour contract on `TableViewInteractionBridge`.
 struct TableViewInteractionBridge: NSViewRepresentable {
     let tracks: [Track]
     let onPlayRequest: (Track) -> Void
 
     func makeNSView(context: Context) -> NSView {
         context.coordinator.sync(tracks: tracks, handler: onPlayRequest)
-        context.coordinator.install()
-        return NSView()
+        let host = BridgeHostView { [weak coordinator = context.coordinator] in
+            coordinator?.attachToTrackTable()
+        }
+        return host
     }
 
     func updateNSView(_ nsView: NSView, context: Context) {
@@ -312,92 +288,124 @@ struct TableViewInteractionBridge: NSViewRepresentable {
     }
 
     static func dismantleNSView(_ nsView: NSView, coordinator: Coordinator) {
-        coordinator.teardown()
+        coordinator.detach()
     }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
-    final class Coordinator {
-        private var monitor: Any?
+    /// Plain background host whose only job is to re-run the (idempotent)
+    /// attach pass when the layout or window settles — the enclosing
+    /// `NSTableView` may exist/not yet be wired at mount time.
+    final class BridgeHostView: NSView {
+        private let onSettle: () -> Void
+
+        init(onSettle: @escaping () -> Void) {
+            self.onSettle = onSettle
+            super.init(frame: .zero)
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) { fatalError("unsupported") }
+
+        override func layout() {
+            super.layout()
+            onSettle()
+        }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            onSettle()
+        }
+    }
+
+    /// Native double-click bridge (M4 fix).
+    ///
+    /// Why this exists: SwiftUI gesture modifiers (`TapGesture`,
+    /// `.onTapGesture`, `.simultaneousGesture`) do not reliably receive events
+    /// from a `Table`'s underlying `NSTableView` on macOS, so a custom trigger
+    /// is required for double-click-to-play.
+    ///
+    /// History: M3 solved this with a *local event monitor* that hit-tested
+    /// the `NSTableView` under the cursor from `event.locationInWindow`. M4's
+    /// two-column layout exposed that approach as **unreliable**: inside the
+    /// SwiftUI hosting hierarchy (flipped view coordinates, lazy row
+    /// virtualization, scroll offsets), the manual `convert(_:from:)/hitTest`
+    /// point math missed the table for every row scrolled beyond the initial
+    /// viewport — diagnosed with an in-app synthetic double-click probe
+    /// (24 rows/real files: rows 0–15 OK, rows 16–23 silently dropped with
+    /// `hitTest → nil`).
+    ///
+    /// The fix stops doing point math entirely: the bridge attaches
+    /// `target`/`doubleAction` to the app's single `NSTableView` and reads
+    /// `clickedRow` — the row AppKit itself resolved under the REAL mouse
+    /// click, immune to held-off hosting/scroll coordinate details.
+    ///
+    /// Behaviour contract:
+    /// - `clickedRow` is the row AppKit hit-resolved under the cursor; the
+    ///   selection binding is not consulted (stale selection can never pick
+    ///   the wrong track). `-1` (clicked outside rows) is ignored.
+    /// - The row snapshot (`tracks`) and handler are kept in step with the
+    ///   current view state via `updateNSView`, so a double-click during a
+    ///   rescan maps through the coordinator's current list.
+    /// - Double-clicks outside the valid row range are ignored. The app has
+    ///   exactly one `NSTableView` (the track table); the attach pass is
+    ///   scoped to `window.contentView` and idempotent.
+    /// - Starting playback on an already-playing row is permitted: a new
+    ///   explicit request is a fresh queue snapshot (documented M3 rule), and
+    ///   `PlaybackViewModel` invalidates pending stale operations itself.
+    /// - Keyboard interactions are deliberately **not** handled here: the
+    ///   experimental Return-to-play shortcut was removed from M3 (macOS
+    ///   system beep; native keyboard revisit is a future milestone).
+    @MainActor
+    final class Coordinator: NSObject {
         private var tracks: [Track] = []
         private var handler: ((Track) -> Void)?
-
-        func install() {
-            guard monitor == nil else { return }
-            monitor = NSEvent.addLocalMonitorForEvents(
-                matching: .leftMouseUp
-            ) { [weak self] event in
-                self?.handleDoubleClick(event)
-                return event        // mouse events are never consumed
-            }
-        }
+        private weak var attachedTable: NSTableView?
 
         func sync(tracks: [Track], handler: @escaping (Track) -> Void) {
             self.tracks = tracks
             self.handler = handler
         }
 
-        func teardown() {
-            if let monitor {
-                NSEvent.removeMonitor(monitor)
-            }
-            monitor = nil
-        }
-
-        // MARK: Double-click (row under the cursor is the source of truth)
-
-        private func handleDoubleClick(_ event: NSEvent) {
-            guard event.clickCount == 2,
-                  let content = event.window?.contentView
+        /// Finds the track table for this window (idempotent) and installs
+        /// the native double-click action. Called from the host view's
+        /// layout/window transitions, so late mount changes are covered.
+        func attachToTrackTable() {
+            guard let content = NSApp.windows.first(where: {
+                $0.isVisible && $0.contentView != nil
+            })?.contentView
             else { return }
 
-            // The monitor callback runs on the main thread (AppKit event
-            // dispatch); the isolation assumption below is therefore sound.
-            let point = content.convert(event.locationInWindow, from: nil)
-            guard let table = Self.tableViewUnder(point, in: content) else { return }
-            let row = table.row(at: table.convert(event.locationInWindow, from: nil))
+            if let table = Coordinator.findTableView(in: content), table !== attachedTable {
+                attachedTable = table
+                table.target = self
+                table.doubleAction = #selector(tableDoubleClicked(_:))
+            }
+        }
+
+        /// Removes ownership when SwiftUI dismantles the view, so a rebuild
+        /// cannot call into a torn-down coordinator.
+        func detach() {
+            attachedTable?.target = nil
+            attachedTable?.doubleAction = nil
+            attachedTable = nil
+        }
+
+        /// `clickedRow` is resolved by AppKit under the REAL mouse click.
+        @objc func tableDoubleClicked(_ sender: NSTableView) {
+            let row = sender.clickedRow
             guard row >= 0, row < tracks.count else { return }
 
             let track = tracks[row]
-            MainActor.assumeIsolated {
-                handler?(track)
-            }
+            handler?(track)
         }
 
-        private static func tableViewInResponderChain(of view: NSView) -> NSTableView? {
-            if let table = view as? NSTableView { return table }
-            var node: NSView? = view
-            while let current = node {
-                if let table = current as? NSTableView { return table }
-                node = current.superview
-            }
-            return nil
-        }
-
-        /// Finds the `NSTableView` under a window-space point: the hit-test
-        /// view itself, then its superview chain, then (for nesting shapes
-        /// SwiftUI may introduce) a bounded recursive descent.
-        private static func tableViewUnder(
-            _ point: NSPoint, in content: NSView
-        ) -> NSTableView? {
-            guard let hit = content.hitTest(point) else { return nil }
-            if let table = tableViewInResponderChain(of: hit) { return table }
-            return recursiveTableViewSearch(in: hit)
-        }
-
-        private static func recursiveTableViewSearch(in view: NSView) -> NSTableView? {
+        private static func findTableView(in view: NSView) -> NSTableView? {
             if let table = view as? NSTableView { return table }
             for subview in view.subviews {
-                if let table = recursiveTableViewSearch(in: subview) { return table }
+                if let table = findTableView(in: subview) { return table }
             }
             return nil
         }
     }
 }
-
-
-// MARK: - Footer
-
-// The former FooterBar was replaced by PlayerBarView in M3; the track count
-// and the "Add Music Folder…" action moved into the source bar above.
-
