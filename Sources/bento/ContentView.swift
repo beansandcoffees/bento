@@ -1,15 +1,17 @@
 import SwiftUI
+import BentoCore
 
 struct ContentView: View {
+    @StateObject private var viewModel = MusicLibraryViewModel()
+
     var body: some View {
-        VStack(spacing: 12) {
-            Text("bentō")
-                .font(.system(size: 48, weight: .semibold))
-            Text("Local-first music player for macOS")
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
+        Group {
+            if viewModel.sources.isEmpty {
+                EmptyStateView(onChooseFolder: { viewModel.addSource() })
+            } else {
+                LibraryView(viewModel: viewModel)
+            }
         }
-        .padding(48)
-        .frame(minWidth: 420, minHeight: 280)
+        .frame(minWidth: 760, minHeight: 440)
     }
 }
