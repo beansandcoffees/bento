@@ -5,15 +5,30 @@ struct ContentView: View {
     /// M5 Phase 1: Persistence-backed ViewModel — sources survive restarts,
     /// restored with their original persistent IDs and scanned on launch.
     /// A failing persistence directory degrades gracefully to session-only.
-    @StateObject private var viewModel = MusicLibraryViewModel.createPersistent()
+    ///
+    /// M5 Phase 3: `viewModel` and `collections` share ONE
+    /// `BentoLibraryStore` instance, so `store.document` remains the single
+    /// authoritative persistence state (sources, My Music membership and the
+    /// retired-source records all live in the same document; the store is
+    /// loaded by `MusicLibraryViewModel.init` before the collection state
+    /// reads through to it).
+    @StateObject private var viewModel: MusicLibraryViewModel
     @StateObject private var playback = PlaybackViewModel()
     /// M5 Phase 2: the ONE authoritative sidebar navigation state.
     @StateObject private var navigation = LibraryNavigationModel()
+    /// M5 Phase 3: the ONE owner of My Music membership operations.
+    @StateObject private var collections: CollectionsViewModel
 
     /// Fixed sidebar width (M5 Phase 2 layout): compact, no draggable
     /// divider yet — 210 pt sits inside the 200–240 pt target range at every
     /// supported window size; the track table takes all remaining width.
     static let sidebarWidth: CGFloat = 210
+
+    init() {
+        let store = try? BentoLibraryStore.defaultStore()
+        _viewModel = StateObject(wrappedValue: MusicLibraryViewModel(store: store))
+        _collections = StateObject(wrappedValue: CollectionsViewModel(store: store))
+    }
 
     var body: some View {
         Group {
@@ -31,8 +46,13 @@ struct ContentView: View {
                         Divider()
 
                         // Right content area: the track table (primary).
-                        LibraryView(viewModel: viewModel, playback: playback, navigation: navigation)
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        LibraryView(
+                            viewModel: viewModel,
+                            playback: playback,
+                            navigation: navigation,
+                            collections: collections
+                        )
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
 
                     Divider()

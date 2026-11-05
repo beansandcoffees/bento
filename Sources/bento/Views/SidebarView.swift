@@ -8,9 +8,8 @@ import BentoCore
 /// vertical scrolling. Clicking a row selects the source; the right-hand
 /// track table then shows ONLY that source's tracks.
 ///
-/// Section B — My Music: a single "All My Music" navigation item. Membership
-/// management is NOT implemented in Phase 2, so no collection content is
-/// invented here — the right side shows an explicit empty state.
+/// Section B — My Music: a single "All My Music" navigation item
+/// (M5 Phase 3: real curated collection content lives behind it).
 ///
 /// Section C — Playlists: header with an honest empty state. Creation,
 /// renaming and deletion are OUT OF SCOPE for Phase 2: there is NO add
@@ -95,11 +94,6 @@ struct SidebarView: View {
                 navigation.select(.myMusic)
             }
             .padding(.horizontal, 8)
-
-            Text("Personal collection — coming in a later phase.")
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 16)
         }
         .padding(.bottom, 8)
     }

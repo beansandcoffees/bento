@@ -1,29 +1,40 @@
 import SwiftUI
 import BentoCore
 
-/// Right content area (M5 Phase 2) — the native track table as the PRIMARY
-/// content, driven by the sidebar selection owned by `LibraryNavigationModel`.
+/// Right content area (M5 Phase 2, extended in M5 Phase 3) — the native track
+/// table as the PRIMARY content, driven by the sidebar selection owned by
+/// `LibraryNavigationModel`.
 ///
 /// - A selected source shows ONLY that source's tracks, with its scan /
-///   loading / error / unavailable / empty states.
-/// - "All My Music" shows an explicit "coming in a later phase" empty state;
-///   scanned source tracks are NOT presented as curated collection content.
-/// - A Playlist selection shows an honest "not available yet" state (no
-///   membership resolution exists in Phase 2).
+///   loading / error / unavailable / empty states. A small checkmark column
+///   marks tracks that are part of My Music (Phase 3).
+/// - "All My Music" (Phase 3) shows exactly the user's curated collection in
+///   stored insertion order. Unavailable references stay visible with a safe
+///   fallback display and are excluded from playback. Scanned source tracks
+///   are deliberately NOT treated as curated content.
+/// - A Playlist selection keeps its honest "not available yet" state
+///   (Phase 4 scope).
 ///
 /// Playback is independent of navigation: switching destinations keeps
 /// playback running; the playing indicator appears only when the currently
 /// playing track is part of the DISPLAYED contents.
+///
+/// Persistent-membership failures (read-only safe mode, write errors) surface
+/// as an inline warning banner below the header.
 ///
 /// Placeholder layout only; final design will come from Figma.
 struct LibraryView: View {
     @ObservedObject var viewModel: MusicLibraryViewModel
     @ObservedObject var playback: PlaybackViewModel
     @ObservedObject var navigation: LibraryNavigationModel
+    /// Phase 3: shared collection state (same store as `viewModel`).
+    @ObservedObject var collections: CollectionsViewModel
 
     var body: some View {
         VStack(spacing: 0) {
             contentHeader
+
+            persistenceFailureBanner
 
             trackArea
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -69,43 +80,58 @@ struct LibraryView: View {
         }
     }
 
-    /// Track count only for real displayable content (a selected source);
-    /// collection/playlist contexts have no membership in Phase 2.
+    /// Track count for real displayable content: the selected source's scan
+    /// result, or the curated collection size (Phase 3).
     private var headerTrackCount: Int? {
-        if case .source(let id) = navigation.selection {
+        switch navigation.selection {
+        case .source(let id):
             return viewModel.sourceTracks(for: id).count
+        case .myMusic:
+            return collections.myMusicCount
+        case .playlist, nil:
+            return nil
         }
-        return nil
+    }
+
+    /// Most recent persistence failure surfaced as an inline warning — the
+    /// UI never claims a membership change was saved when it was not.
+    @ViewBuilder
+    private var persistenceFailureBanner: some View {
+        if let message = collections.persistenceFailureMessage {
+            HStack(spacing: 6) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Text(message)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(3)
+                Spacer(minLength: 8)
+                Button("Dismiss") {
+                    collections.clearPersistenceFailure()
+                }
+                .controlSize(.small)
+            }
+            .padding(.horizontal, 16)
+            .padding(.bottom, 6)
+        }
     }
 
     // MARK: - Track area
 
-    private var displayedTracks: [Track] {
-        if case .source(let id) = navigation.selection {
-            return viewModel.sourceTracks(for: id)
-        }
-        return []
-    }
-
-    /// Scan state of the SELECTED source only (`nil` when the selection is
-    /// blocked/nonexistent and no scan story is relevant). A rescan or status
-    /// change of OTHER sources must never influence the displayed contents.
-    private var displayState: ScanState? {
-        guard case .source(let id) = navigation.selection else { return nil }
-        return viewModel.scanStates[id]
+    /// Membership set of the CURRENT collection (read-through of the store
+    /// document), consumed by the table's checkmark column and context menu.
+    private var myMembershipSet: Set<TrackRef> {
+        Set(collections.myMusicRefs)
     }
 
     @ViewBuilder
     private var trackArea: some View {
         switch navigation.selection {
         case .source(let id):
-            selectionTrackArea(sourceID: id)
+            sourceTrackArea(sourceID: id)
         case .myMusic:
-            ContentUnavailableView {
-                Label("All My Music", systemImage: "music.note.list")
-            } description: {
-                Text("Your personal collection will appear here in a later phase. Browse your registered sources for now.")
-            }
+            myMusicTrackArea
         case .playlist:
             ContentUnavailableView {
                 Label("Not Available Yet", systemImage: "list.bullet.rectangle")
@@ -123,17 +149,29 @@ struct LibraryView: View {
     }
 
     @ViewBuilder
-    private func selectionTrackArea(sourceID: UUID) -> some View {
+    private func sourceTrackArea(sourceID: UUID) -> some View {
+        let sourceTracks = viewModel.sourceTracks(for: sourceID)
+
         ZStack {
             TrackListView(
-                tracks: displayedTracks,
-                onPlay: playTrack,
+                rows: sourceTracks,
+                onPlay: playSourceTrack,
                 playingTrackID: playback.currentTrack?.id,
-                playbackState: playback.state
+                playbackState: playback.state,
+                memberRefs: myMembershipSet,
+                showsMembershipIndicator: true,
+                collectionActions: TrackCollectionActions<Track>(
+                    onAdd: { rows in
+                        collections.addToMyMusic(rows)
+                    },
+                    onRemove: { rows in
+                        collections.removeFromMyMusic(rows)
+                    }
+                )
             )
-            .opacity((displayState.map { tracksVisible(with: $0) } ?? false) ? 1 : 0)
+            .opacity((displayState.map { tracksVisible(with: $0, rowCount: sourceTracks.count) } ?? false) ? 1 : 0)
 
-            if let state = displayState, !tracksVisible(with: state) {
+            if let state = displayState, !tracksVisible(with: state, rowCount: sourceTracks.count) {
                 trackAreaState(state)
             }
             if displayState == nil {
@@ -149,10 +187,40 @@ struct LibraryView: View {
         .id(sourceID) // fresh view identity per source keeps row state clean
     }
 
+    /// All My Music (Phase 3): ONLY curated tracks, in stored insertion
+    /// order. Unavailable references remain visible (safe fallback display).
+    @ViewBuilder
+    private var myMusicTrackArea: some View {
+        if collections.myMusicCount == 0 {
+            ContentUnavailableView {
+                Label("All My Music", systemImage: "music.note.list")
+            } description: {
+                Text("Your collection is empty. Browse a music source, then right-click one or more tracks and choose “Add to My Music”.")
+            }
+        } else {
+            TrackListView(
+                rows: collections.myMusicRows(using: viewModel),
+                onPlay: playMyMusicRow,
+                playingTrackID: playback.currentTrack?.id,
+                playbackState: playback.state,
+                memberRefs: myMembershipSet,
+                showsMembershipIndicator: false,
+                collectionActions: TrackCollectionActions<MyMusicRow>(
+                    onAdd: nil,
+                    onRemove: { rows in
+                        // Also removes unavailable (membership-only) entries.
+                        collections.removeFromMyMusic(refs: rows.map(\.ref))
+                    }
+                )
+            )
+            .id("myMusic") // stable table identity independent of sources
+        }
+    }
+
     /// Starts playback with a snapshot of the SELECTED source's track list
     /// only, beginning at the given track (double-click playback path).
     /// The queue must never span multiple sources (M5 Phase 2 rule).
-    private func playTrack(_ track: Track) {
+    private func playSourceTrack(_ track: Track) {
         guard case .source(let sourceID) = navigation.selection,
               viewModel.sources.contains(where: { $0.id == sourceID })
         else { return }
@@ -162,18 +230,36 @@ struct LibraryView: View {
         playback.startPlayback(tracks: snapshot, startIndex: index)
     }
 
+    /// Playback from All My Music (Phase 3): queue built from the AVAILABLE
+    /// rows only, in stored insertion order, starting at the clicked track.
+    /// Unavailable rows can never start playback.
+    private func playMyMusicRow(_ row: MyMusicRow) {
+        guard row.isAvailableForDisplay, let track = row.track else { return }
+        let playable = collections.myMusicRows(using: viewModel).compactMap(\.track)
+        guard let index = playable.firstIndex(where: { $0.id == track.id }) else { return }
+        playback.startPlayback(tracks: playable, startIndex: index)
+    }
+
+    /// Scan state of the SELECTED source only (`nil` when the selection is
+    /// blocked/nonexistent and no scan story is relevant). A rescan or status
+    /// change of OTHER sources must never influence the displayed contents.
+    private var displayState: ScanState? {
+        guard case .source(let id) = navigation.selection else { return nil }
+        return viewModel.scanStates[id]
+    }
+
     /// While scanning or blocked, hide the (empty) table in favor of status
     /// views; show it again as soon as there is anything to display.
-    private func tracksVisible(with state: ScanState) -> Bool {
+    private func tracksVisible(with state: ScanState, rowCount: Int) -> Bool {
         switch state {
         case .scanning:
-            return !displayedTracks.isEmpty
+            return rowCount > 0
         case .failed, .unavailable:
             return false
         case .completed(let tracks, _), .cancelled(let tracks):
             return tracks > 0
         case .idle:
-            return !displayedTracks.isEmpty
+            return rowCount > 0
         }
     }
 
@@ -212,7 +298,7 @@ struct LibraryView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-        case .completed(_, _) where displayedTracks.isEmpty:
+        case .completed(let tracks, _) where tracks == 0:
             VStack(spacing: 10) {
                 Image(systemName: "music.note.list")
                     .font(.system(size: 36))
@@ -232,60 +318,107 @@ struct LibraryView: View {
 
 // MARK: - Track table
 
-/// Native table of the currently displayed tracks. Missing values show an
-/// em dash. Double-click on a row plays that row.
+/// Native table of the currently displayed rows (M5 Phase 2 table, generic in
+/// M5 Phase 3). Missing values show an em dash. Double-click on a row plays
+/// that row; secondary click offers My Music collection actions (Phase 3).
 ///
-/// Implementation note: the double-click path runs through the
-/// `TableViewInteractionBridge` AppKit bridge below, because the `Table`
-/// carries its mouse handling natively: SwiftUI gesture modifiers never
-/// receive its double-click events.
-///
-/// M4: a subtle first column marks the *playing* track — a speaker icon
-/// while playing, a pause icon while paused, a spinner while loading, and
-/// nothing once stopped or failed (no misleading active-playback hint).
-/// M5 Phase 2: this is scoped naturally by the sidebar — the indicator is
-/// compared against the DISPLAYED track list, so it only appears while the
-/// currently playing track belongs to the visible contents.
+/// Implementation notes:
+/// - The double-click path runs through the `TableViewInteractionBridge`
+///   AppKit bridge below, because the `Table` carries its mouse handling
+///   natively: SwiftUI gesture modifiers never receive its double-click
+///   events.
+/// - The context menu path uses SwiftUI's NATIVE item-based
+///   `.contextMenu(forSelectionType:menu:)` on the `Table` (M5 Phase 3 fix).
+///   The previous custom AppKit-`NSMenu` bridge was removed: a manually
+///   installed `NSTableView.menu` proved unreliable inside SwiftUI `Table`
+///   (secondary clicks did not dispatch it), while the native modifier —
+///   verified empirically on this OS via an in-process synthetic-event
+///   probe — is presented for trackpad secondary clicks AND conventional
+///   right clicks, and delivers exactly the product targeting rule:
+///   right-click on an UNSELECTED row ⇒ that row only, right-click on a
+///   row INSIDE a multi-selection ⇒ the whole selection, clicks on header/
+///   empty area ⇒ no targets (no menu items, no membership changes).
+/// - Selection is a `Set<Row.ID>` (multi-select with Shift/Command-click is
+///   native `Table` behavior; single clicks work unchanged).
+/// - M4/Phase 2: the first narrow column marks the *playing* track. Phase 3:
+///   a second narrow column shows membership (checkmark) in source contexts
+///   or availability (warning) in All My Music. The two states never share
+///   an icon, and both stay separate from row selection highlighting.
 ///
 /// Note: selection is stored via a small `@StateObject` holder instead of
 /// `@State` because the installed Command Line Tools lack the
 /// `SwiftUIMacros` plugin that `@State` requires in the macOS 27 SDK.
-struct TrackListView: View {
-    let tracks: [Track]
+struct TrackListView<Row: TrackDisplayRow>: View {
+    let rows: [Row]
     /// Playback trigger for the double-click path.
-    let onPlay: (Track) -> Void
-    /// ID of the currently playing/paused/loading track (nil = none);
-    /// display-only derivative of the shared playback state (M4).
-    let playingTrackID: Track.ID?
+    let onPlay: (Row) -> Void
+    /// ID of the currently playing/paused/loading row (nil = none); a
+    /// display-only derivative of the shared playback state (M4). Rows that
+    /// are currently unavailable can never collide with it.
+    let playingTrackID: UUID?
     /// Shared playback state; selects the indicator's icon.
     let playbackState: PlaybackState
+    /// Current My-Music membership (by stable ref), for the checkmark column
+    /// and the context menu. Read-through of the shared collection state.
+    let memberRefs: Set<TrackRef>
+    /// true ⇒ a membership checkmark is shown in source contexts; All My
+    /// Music shows availability warnings instead (no redundant clutter).
+    let showsMembershipIndicator: Bool
+    /// Collection context-menu actions; nil closures omit the menu item.
+    let collectionActions: TrackCollectionActions<Row>
 
     @StateObject private var selection = TableRowSelection()
 
     var body: some View {
-        Table(tracks, selection: Binding(
+        Table(rows, selection: Binding(
             get: { selection.id },
             set: { selection.id = $0 }
         )) {
-            TableColumn("") { track in
-                playingIndicator(for: track)
+            TableColumn("") { row in
+                playingIndicator(for: row)
             }
             .width(26)
-            TableColumn("Title", value: \.displayTitle)
-            TableColumn("Artist") { Text($0.artist ?? "—") }
-                .width(min: 90, ideal: 150)
-            TableColumn("Album") { Text($0.album ?? "—") }
-                .width(min: 90, ideal: 150)
+            TableColumn("") { row in
+                statusIndicator(for: row)
+            }
+            .width(24)
+            TableColumn("Title") { row in
+                Text(row.displayTitle)
+                    .foregroundStyle(row.isAvailableForDisplay
+                        ? Color.primary
+                        : Color.secondary)
+            }
+            TableColumn("Artist") { row in
+                Text(row.artist ?? "—")
+            }
+            .width(min: 90, ideal: 150)
+            TableColumn("Album") { row in
+                Text(row.album ?? "—")
+            }
+            .width(min: 90, ideal: 150)
             TableColumn("Duration", value: \.durationText)
                 .width(ideal: 70)
         }
         .background(
-            TableViewInteractionBridge(tracks: tracks) { track in
-                onPlay(track)
+            TableViewInteractionBridge(rows: rows) { row in
+                onPlay(row)
             }
         )
+        // Native item-based context menu (M5 Phase 3 fix). Hilfsmechanismen
+        // wie ein manuell gesetztes `NSTableView.menu` sind bei SwiftUI
+        // `Table` unzuverlässig; der SwiftUI-native Modifier funktioniert
+        // für Trackpad-Secondary-Click und Maus-Rechtsklick gleichermaßen
+        // und liefert die Zielzeilen gemäß der Produktregel (empirisch an
+        // dieser OS-Version mit synthetischen In-Process-Events verifiziert):
+        // ungewählte Zeile ⇒ nur diese Zeile; Zeile innerhalb der Mehrfach-
+        // Selektion ⇒ ganze Selektion; Klick auf leeren Bereich/header ⇒
+        // leeres Set (keine Menüpunkte, keine Membership-Änderung).
+        // `primaryAction: nil` belässt den Doppelklick im AppKit-Bridge-Pfad.
+        .contextMenu(forSelectionType: Row.ID.self, menu: { selectedIDs in
+            collectionMenuItems(for: selectedIDs)
+        })
         .overlay {
-            if tracks.isEmpty {
+            if rows.isEmpty {
                 ContentUnavailableView(
                     "Ready",
                     systemImage: "music.note",
@@ -295,10 +428,40 @@ struct TrackListView: View {
         }
     }
 
+    /// Collection actions for the selected row ids (menu targeting follows
+    /// the platform-delivered set — see the modifier note above).
+    @ViewBuilder
+    private func collectionMenuItems(for selectedIDs: Set<UUID>) -> some View {
+        if collectionActions.hasAny {
+            let targets = rows.filter { selectedIDs.contains($0.id) }
+            let memberFlags = targets.map { row in
+                row.stableRef.map { memberRefs.contains($0) } ?? false
+            }
+            let plan = MyMusicMenuPlanner.plan(
+                memberFlags: memberFlags,
+                allowsAdding: collectionActions.onAdd != nil,
+                allowsRemoving: collectionActions.onRemove != nil
+            )
+            if plan.offersAdd {
+                Button("Add to My Music") {
+                    collectionActions.onAdd?(targets)
+                }
+            }
+            if plan.offersRemove {
+                Button("Remove from My Music") {
+                    collectionActions.onRemove?(targets)
+                }
+            }
+        } else {
+            // No collection actions in this context: no menu content.
+            EmptyView()
+        }
+    }
+
     /// Native, unobtrusive indicator; only the playing track shows anything.
     @ViewBuilder
-    private func playingIndicator(for track: Track) -> some View {
-        if track.id == playingTrackID {
+    private func playingIndicator(for row: Row) -> some View {
+        if row.id == playingTrackID {
             switch playbackState {
             case .playing:
                 Image(systemName: "speaker.wave.2.fill")
@@ -318,18 +481,85 @@ struct TrackListView: View {
             Color.clear
         }
     }
+
+    /// Second narrow column: My Music membership (source contexts) or
+    /// availability warning (All My Music) — never both at once.
+    @ViewBuilder
+    private func statusIndicator(for row: Row) -> some View {
+        if !row.isAvailableForDisplay {
+            Image(systemName: "externaldrive.badge.exclamationmark")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .help(row.availabilityDescription ?? "Not available")
+        } else if showsMembershipIndicator,
+                  let ref = row.stableRef,
+                  memberRefs.contains(ref) {
+            Image(systemName: "checkmark")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .help("In My Music")
+        } else {
+            Color.clear
+        }
+    }
 }
 
 /// Table row selection holder (see the view's toolchain note above).
+/// `Set<UUID>` enables native multi-selection (Shift/Command-click); an
+/// empty set is the natural "no selection" state.
 @MainActor
 final class TableRowSelection: ObservableObject {
-    @Published var id: Track.ID?
+    @Published var id: Set<UUID> = []
+}
+
+// MARK: - Context menu (native SwiftUI)
+
+/// Collection action closures for the track table context menu; the
+/// presentation runs through SwiftUI's native item-based
+/// `.contextMenu(forSelectionType:menu:)` attached to the `Table`
+/// (M5 Phase 3 fix: reliable two-finger trackpad secondary click).
+struct TrackCollectionActions<Row: TrackDisplayRow> {
+    /// nil ⇒ "Add to My Music" is never offered (e.g. inside All My Music).
+    var onAdd: (([Row]) -> Void)?
+    /// nil ⇒ "Remove from My Music" is never offered (e.g. non-member
+    /// rows in a source table).
+    var onRemove: (([Row]) -> Void)?
+
+    var hasAny: Bool { onAdd != nil || onRemove != nil }
+}
+
+// MARK: - Bridge host view (shared)
+
+/// Shared background host for both AppKit bridges: its only job is to
+/// re-run the (idempotent) attach pass when the layout or window settles —
+/// the enclosing `NSTableView` may exist/not yet be wired at mount time.
+final class TableBridgeHostView: NSView {
+    private let onSettle: (TableBridgeHostView) -> Void
+
+    init(onSettle: @escaping (TableBridgeHostView) -> Void) {
+        self.onSettle = onSettle
+        super.init(frame: .zero)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("unsupported") }
+
+    override func layout() {
+        super.layout()
+        onSettle(self)
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        onSettle(self)
+    }
 }
 
 // MARK: - Double-click bridge (AppKit)
 
 /// Double-click bridge onto the native SwiftUI `Table`'s `NSTableView`
-/// (M4 fix; scoped in M5 Phase 2 against the sidebar).
+/// (M4 fix; scoped in M5 Phase 2 against the sidebar; row type made generic
+/// in M5 Phase 3 so All My Music rows use the same mechanism).
 ///
 /// Why this exists: SwiftUI gesture modifiers (`TapGesture`, `.onTapGesture`,
 /// `.simultaneousGesture`) do not reliably receive events from a
@@ -355,13 +585,17 @@ final class TableRowSelection: ObservableObject {
 /// - `detach()` clears ownership on dismantle; a stale `attachedTable` that
 ///   is no longer in the window hierarchy is released on the next attach
 ///   pass, so SwiftUI view recreation cannot double-own a table.
-struct TableViewInteractionBridge: NSViewRepresentable {
-    let tracks: [Track]
-    let onPlayRequest: (Track) -> Void
+/// - Phase 3: multi-selection and context switches do not affect this
+///   bridge — it never consults the selection binding, and its row snapshot
+///   is re-synced on every SwiftUI update (including after sidebar
+///   destination changes), keeping `clickedRow` → row mapping correct.
+struct TableViewInteractionBridge<Row: TrackDisplayRow>: NSViewRepresentable {
+    let rows: [Row]
+    let onPlayRequest: (Row) -> Void
 
     func makeNSView(context: Context) -> NSView {
-        context.coordinator.sync(tracks: tracks, handler: onPlayRequest)
-        let host = BridgeHostView { [weak coordinator = context.coordinator] hostView in
+        context.coordinator.sync(rows: rows, handler: onPlayRequest)
+        let host = TableBridgeHostView { [weak coordinator = context.coordinator] hostView in
             coordinator?.attachToTrackTable(from: hostView)
         }
         return host
@@ -371,8 +605,8 @@ struct TableViewInteractionBridge: NSViewRepresentable {
         // Keep the coordinator's snapshot and handler in step with the
         // current view state (also after rescans AND after sidebar-driven
         // track list changes — this keeps row→track mapping correct when
-        // the selected source changes).
-        context.coordinator.sync(tracks: tracks, handler: onPlayRequest)
+        // the selected source or collection content changes).
+        context.coordinator.sync(rows: rows, handler: onPlayRequest)
     }
 
     static func dismantleNSView(_ nsView: NSView, coordinator: Coordinator) {
@@ -381,78 +615,14 @@ struct TableViewInteractionBridge: NSViewRepresentable {
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
-    /// Plain background host whose only job is to re-run the (idempotent)
-    /// attach pass when the layout or window settles — the enclosing
-    /// `NSTableView` may exist/not yet be wired at mount time.
-    final class BridgeHostView: NSView {
-        private let onSettle: (BridgeHostView) -> Void
-
-        init(onSettle: @escaping (BridgeHostView) -> Void) {
-            self.onSettle = onSettle
-            super.init(frame: .zero)
-        }
-
-        @available(*, unavailable)
-        required init?(coder: NSCoder) { fatalError("unsupported") }
-
-        override func layout() {
-            super.layout()
-            onSettle(self)
-        }
-
-        override func viewDidMoveToWindow() {
-            super.viewDidMoveToWindow()
-            onSettle(self)
-        }
-    }
-
-    /// Native double-click bridge (M4 fix).
-    ///
-    /// Why this exists: SwiftUI gesture modifiers (`TapGesture`,
-    /// `.onTapGesture`, `.simultaneousGesture`) do not reliably receive events
-    /// from a `Table`'s underlying `NSTableView` on macOS, so a custom trigger
-    /// is required for double-click-to-play.
-    ///
-    /// History: M3 solved this with a *local event monitor* that hit-tested
-    /// the `NSTableView` under the cursor from `event.locationInWindow`. M4's
-    /// two-column layout exposed that approach as **unreliable**: inside the
-    /// SwiftUI hosting hierarchy (flipped view coordinates, lazy row
-    /// virtualization, scroll offsets), the manual `convert(_:from:)/hitTest`
-    /// point math missed the table for every row scrolled beyond the initial
-    /// viewport — diagnosed with an in-app synthetic double-click probe
-    /// (24 rows/real files: rows 0–15 OK, rows 16–23 silently dropped with
-    /// `hitTest → nil`).
-    ///
-    /// The fix stops doing point math entirely: the bridge attaches
-    /// `target`/`doubleAction` to the track table's `NSTableView` and reads
-    /// `clickedRow` — the row AppKit itself resolved under the REAL mouse
-    /// click, immune to held-off hosting/scroll coordinate details.
-    ///
-    /// Behaviour contract:
-    /// - `clickedRow` is the row AppKit hit-resolved under the cursor; the
-    ///   selection binding is not consulted (stale selection can never pick
-    ///   the wrong track). `-1` (clicked outside rows) is ignored.
-    /// - The row snapshot (`tracks`) and handler are kept in step with the
-    ///   current view state via `updateNSView`, so a double-click during a
-    ///   rescan or right after a sidebar source switch maps through the
-    ///   coordinator's current (source-filtered) list.
-    /// - Double-clicks outside the valid row range are ignored.
-    /// - Starting playback on an already-playing row is permitted: a new
-    ///   explicit request is a fresh queue snapshot (documented M3 rule), and
-    ///   `PlaybackViewModel` invalidates pending stale operations itself.
-    /// - Keyboard interactions are deliberately **not** handled here: the
-    ///   experimental Return-to-play shortcut was removed from M3 (macOS
-    ///   system beep; native keyboard revisit is a future milestone).
-    /// - No global event monitors are used; the sidebar's own interactions
-    ///   are never intercepted.
     @MainActor
     final class Coordinator: NSObject {
-        private var tracks: [Track] = []
-        private var handler: ((Track) -> Void)?
+        private var rows: [Row] = []
+        private var handler: ((Row) -> Void)?
         private weak var attachedTable: NSTableView?
 
-        func sync(tracks: [Track], handler: @escaping (Track) -> Void) {
-            self.tracks = tracks
+        func sync(rows: [Row], handler: @escaping (Row) -> Void) {
+            self.rows = rows
             self.handler = handler
         }
 
@@ -466,8 +636,6 @@ struct TableViewInteractionBridge: NSViewRepresentable {
                 ?? NSApp.windows.first(where: { $0.isVisible && $0.contentView != nil })
             guard let content = window?.contentView else { return }
 
-            // Release ownership of a table that left this window's hierarchy
-            // (SwiftUI may rebuild the Table view after a source change).
             if let attached = attachedTable, !attached.isDescendant(of: content) {
                 detach()
             }
@@ -479,20 +647,19 @@ struct TableViewInteractionBridge: NSViewRepresentable {
             }
         }
 
-        /// Removes ownership when SwiftUI dismantles the view, so a rebuild
-        /// cannot call into a torn-down coordinator.
         func detach() {
             attachedTable?.target = nil
             attachedTable?.doubleAction = nil
             attachedTable = nil
         }
 
-        /// `clickedRow` is resolved by AppKit under the REAL mouse click.
+        /// `clickedRow` is resolved by AppKit under the REAL mouse click;
+        /// the selection binding is deliberately not consulted.
         @objc func tableDoubleClicked(_ sender: NSTableView) {
             let row = sender.clickedRow
-            guard row >= 0, row < tracks.count else { return }
+            guard row >= 0, row < rows.count else { return }
 
-            let track = tracks[row]
+            let track = rows[row]
             handler?(track)
         }
 

@@ -73,6 +73,13 @@ public final class MusicLibraryViewModel: ObservableObject {
 
     public var totalTrackCount: Int { allTracks.count }
 
+    /// M5 Phase 3: records of explicitly removed ("retired") sources — kept
+    /// so persistent collection references can resolve against them. Read-only
+    /// view of the shared store document.
+    public var retiredSourceRecords: [SourceRecord] {
+        store?.document.retiredSources ?? []
+    }
+
     /// Tracks of ONE source (stable, name-sorted) — the sidebar-filtered
     /// display list and the snapshot the playback queue is built from when a
     /// source is selected (M5 Phase 2). Playback must never mix sources into
