@@ -848,8 +848,17 @@ struct TableViewInteractionBridge<Row: TrackDisplayRow>: NSViewRepresentable {
         }
 
         func detach() {
-            attachedTable?.target = nil
-            attachedTable?.doubleAction = nil
+            // M5 Phase 6 teardown guard: only clear the target/doubleAction
+            // pair when THIS coordinator still owns the table. During a view
+            // identity switch the dismantle of the outgoing bridge can run
+            // AFTER the incoming bridge attached to the SAME `NSTableView` —
+            // an unconditional clear would erase the new owner's handler and
+            // transiently disable double-click-to-play.
+            guard let attached = attachedTable else { return }
+            if attached.target === self {
+                attached.target = nil
+                attached.doubleAction = nil
+            }
             attachedTable = nil
         }
 

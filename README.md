@@ -69,8 +69,15 @@ codesign --verify --strict --verbose=1 build/bento.app
 
 This project uses **Swift Testing** (`Testing.framework`), not XCTest, because
 XCTest's runtime is bundled with full Xcode rather than Command Line Tools.
-The CLT ships Swift Testing whose macro plugin SwiftPM does not load
-automatically, hence the extra `-Xswiftc` flag:
+
+**Reliable, verified procedure (M5 Phase 6, CLT 27.0 / Swift 6.4):** load the
+Testing macro plugin explicitly from the command line. Repeated runs of the
+FULL suite (154 tests) pass reliably this way, while plain `swift test`
+intermittently fails to load the `TestingMacros` plugin ("plugin for module
+'TestingMacros' not found") — the same flaky in-process mechanism that earlier
+motivated manifest-level workarounds. The toolchain path is deliberately NOT
+encoded in `Package.swift`: an absolute path in the manifest would break
+portability between machines (CLT vs. full Xcode) and toolchain versions.
 
 ```bash
 swift test \
@@ -78,6 +85,14 @@ swift test \
   -Xswiftc -load-plugin-library \
   -Xswiftc /Library/Developer/CommandLineTools/usr/lib/swift/host/plugins/testing/libTestingMacros.dylib
 ```
+
+Plain `swift test` (no flags) is still accepted — it passes in many invocations
+and is a quick smoke check, but treat a hard compile failure above as the known
+flake, not a code regression, and re-run with the command above before
+triaging.
+
+Note: if a compile with interleaved errors occurs, delete `.build/out` once
+before re-running; `-j 1` is another stable fallback.
 
 Tests verify: file filtering, recursive discovery, empty folders, missing
 metadata, corrupted files, scan cancellation, inaccessible sources, queue
@@ -107,9 +122,18 @@ re-running; `-j 1` is another stable fallback.
 Sources/BentoCore/   testable core (models, access, discovery, metadata, ViewModel)
                      + Playback/ (state model, pure PlaybackQueue, AVPlayer engine)
                      + Core/Persistence/ (LibraryDocument models + BentoLibraryStore)
-Sources/bento/       thin executable (app entry + SwiftUI placeholder views)
+Sources/bento/       thin executable: AppModel (ONE shared store + model graph,
+                     M5 Phase 6) + SwiftUI views
 Tests/bentoTests/    Swift Testing suites (temporary fixture factory, integrity checks)
 ```
+
+Shared app state (M5 Phase 6): `BentoApp` owns ONE `AppModel` (`@StateObject`)
+— one `BentoLibraryStore` (single writer), one `MusicLibraryViewModel` (one
+scan pipeline per source), one `PlaybackViewModel`/`AVPlayer`, one
+`LibraryNavigationModel`, one `CollectionsViewModel`, one `PlaylistsViewModel`
+— handed to every window, so a second window cannot fork persistence state or
+lost-change-on-save scenarios. The sidebar navigation destination is shared by
+design; per-window track-table selection stays local.
 
 Boundaries: `SourceAccessController` (picker + readability) → `SourceScanner`
 (read-only recursive walk, symlink-safe, cycle-guarded) → `TrackMetadataReader`

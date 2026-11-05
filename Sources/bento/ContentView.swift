@@ -2,51 +2,52 @@ import SwiftUI
 import BentoCore
 
 struct ContentView: View {
-    /// M5 Phase 1: Persistence-backed ViewModel — sources survive restarts,
-    /// restored with their original persistent IDs and scanned on launch.
-    /// A failing persistence directory degrades gracefully to session-only.
-    ///
-    /// M5 Phase 3: `viewModel` and `collections` share ONE
-    /// `BentoLibraryStore` instance, so `store.document` remains the single
-    /// authoritative persistence state (sources, My Music membership and the
-    /// retired-source records all live in the same document; the store is
-    /// loaded by `MusicLibraryViewModel.init` before the collection state
-    /// reads through to it).
-    @StateObject private var viewModel: MusicLibraryViewModel
-    @StateObject private var playback = PlaybackViewModel()
-    /// M5 Phase 2: the ONE authoritative sidebar navigation state.
-    @StateObject private var navigation = LibraryNavigationModel()
-    /// M5 Phase 3: the ONE owner of My Music membership operations.
-    @StateObject private var collections: CollectionsViewModel
-    /// M5 Phase 4: the ONE owner of playlist management operations.
-    @StateObject private var playlists: PlaylistsViewModel
+    /// M5 Phase 6: the ONE app-scoped model container created ONCE in
+    /// `BentoApp` (`@StateObject`). Every window observes the same instances,
+    /// so a second window can no longer fork the persistence state or start a
+    /// duplicate scan pipeline. See the `AppModel` documentation for the
+    /// shared-by-design behavior (navigation, playback, persistence).
+    let app: AppModel
+
+    /// The library layer is the only member re-read in THIS body
+    /// (`sources.isEmpty` branch + startup status banner); the other models
+    /// are observed by the child views that actually render them.
+    @ObservedObject private var library: MusicLibraryViewModel
+
+    /// M5 Phase 6: non-blocking startup persistence advisory (recovered
+    /// backup, rejected load, session-only fallback). Per-window dismissal,
+    /// never blocks, never claims a failed save succeeded. The dismissal
+    /// flag lives in an ObservableObject store because `@State` is unusable
+    /// in this toolchain (missing `SwiftUIMacros` plugin — same pattern as
+    /// `SidebarView`'s dialog states).
+    @StateObject private var startupNotice = StartupNoticeState()
 
     /// Fixed sidebar width (M5 Phase 2 layout): compact, no draggable
     /// divider yet — 210 pt sits inside the 200–240 pt target range at every
     /// supported window size; the track table takes all remaining width.
     static let sidebarWidth: CGFloat = 210
 
-    init() {
-        let store = try? BentoLibraryStore.defaultStore()
-        _viewModel = StateObject(wrappedValue: MusicLibraryViewModel(store: store))
-        _collections = StateObject(wrappedValue: CollectionsViewModel(store: store))
-        _playlists = StateObject(wrappedValue: PlaylistsViewModel(store: store))
+    init(app: AppModel) {
+        self.app = app
+        _library = ObservedObject(wrappedValue: app.library)
     }
 
     var body: some View {
-        Group {
+        VStack(spacing: 0) {
+            startupPersistenceBanner
+
             // D5: with no sources there is no active playback possible, so
             // the plain empty state is shown without sidebar and player bar.
             // (M5 Phase 2 keeps this initial full-window empty state.)
-            if viewModel.sources.isEmpty {
-                EmptyStateView(onChooseFolder: { viewModel.addSource() })
+            if library.sources.isEmpty {
+                EmptyStateView(onChooseFolder: { library.addSource() })
             } else {
                 VStack(spacing: 0) {
                     HStack(spacing: 0) {
                         SidebarView(
-                            viewModel: viewModel,
-                            navigation: navigation,
-                            playlists: playlists
+                            viewModel: library,
+                            navigation: app.navigation,
+                            playlists: app.playlists
                         )
                             .frame(width: Self.sidebarWidth)
 
@@ -54,11 +55,11 @@ struct ContentView: View {
 
                         // Right content area: the track table (primary).
                         LibraryView(
-                            viewModel: viewModel,
-                            playback: playback,
-                            navigation: navigation,
-                            collections: collections,
-                            playlists: playlists
+                            viewModel: library,
+                            playback: app.playback,
+                            navigation: app.navigation,
+                            collections: app.collections,
+                            playlists: app.playlists
                         )
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
@@ -66,37 +67,57 @@ struct ContentView: View {
                     Divider()
 
                     // Compact full-width player bar — the ONLY player UI.
-                    PlayerBarView(viewModel: playback)
+                    PlayerBarView(viewModel: app.playback)
                 }
             }
         }
         .frame(minWidth: 860, minHeight: 480)
         .onAppear {
-            // D1 wiring: source removal flows to the playback layer, which
-            // then stops or continues depending on what was playing — and
-            // routes the sidebar destination afterwards (fallback rule).
-            viewModel.onSourceRemoved = { sourceID in
-                playback.sourceWasRemoved(sourceID)
-                navigation.handleSourceRemoval(
-                    sourceID,
-                    remainingSources: viewModel.sources
-                )
-            }
             // Seeded start (restart): first registered source, else All My
-            // Music. Sources are restored synchronously before this point.
-            navigation.reconcile(with: viewModel.sources)
-            // M5 Phase 4: after a playlist deletion that is live for the
-            // session, a selected playlist view must not show stale tracks —
-            // fallback destination is "All My Music".
-            playlists.onPlaylistDeleted = { deletedID in
-                navigation.handlePlaylistDeletion(deletedID)
-            }
+            // Music. Sources are restored synchronously before this point
+            // (single `AppModel`), so every window reconciles idempotently.
+            app.navigation.reconcile(with: library.sources)
         }
-        .onChange(of: viewModel.sources) { oldSources, newSources in
+        .onChange(of: library.sources) { oldSources, newSources in
             // Source-set changes route the navigation: a newly added source
             // becomes the selected destination (its scan is immediately
             // visible); otherwise stale references are only repaired.
-            navigation.noteSources(previous: oldSources, current: newSources)
+            app.navigation.noteSources(previous: oldSources, current: newSources)
         }
     }
+
+    // MARK: - Startup persistence advisory (M5 Phase 6)
+
+    /// Shown for the three boot outcomes the user must know about:
+    /// `recoveredFromBackup` (data recovered, saving resumes), rejected
+    /// loads (read-only safe mode, nothing overwritten) and the session-only
+    /// fallback (no persistent storage). Healthy boots show nothing.
+    @ViewBuilder
+    private var startupPersistenceBanner: some View {
+        if let status = library.startupPersistenceStatus, !startupNotice.dismissed {
+            HStack(spacing: 6) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Text(status.explanationText)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(4)
+                Spacer(minLength: 8)
+                Button("Dismiss") {
+                    startupNotice.dismissed = true
+                }
+                .controlSize(.small)
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 10)
+        }
+    }
+}
+
+/// Dismissal state of the per-window startup advisory (toolchain note: an
+/// ObservableObject store instead of `@State` — see the view above).
+@MainActor
+final class StartupNoticeState: ObservableObject {
+    @Published var dismissed = false
 }

@@ -32,6 +32,12 @@ public final class MusicLibraryViewModel: ObservableObject {
     /// Tests greifen via @testable zu.
     let store: BentoLibraryStore?
 
+    /// Phase 6: the ONE user-facing boot status of the persistence layer
+    /// (nil = healthy boot; see `StartupPersistenceStatus`). Set exactly once
+    /// in `init` from the `store.load()` result — the reload never happens
+    /// again in this session, so this value never churns.
+    @Published public private(set) var startupPersistenceStatus: StartupPersistenceStatus?
+
     /// M3 hook (D1): invoked whenever a source is removed. The playback layer
     /// uses it to stop or continue playback per the approved product rules.
     public var onSourceRemoved: (@MainActor (UUID) -> Void)?
@@ -54,6 +60,28 @@ public final class MusicLibraryViewModel: ObservableObject {
         if let store {
             _ = store.load()
             restorePersistedSources(from: store)
+            updateStartupPersistenceStatus(for: store.loadResult)
+        } else {
+            // Kein Persistenz-Layer: Session-only (bewusst sichtbar gemacht,
+            // damit der User weiß, dass Änderungen nicht gespeichert werden).
+            self.startupPersistenceStatus = .sessionOnly
+        }
+    }
+
+    /// Maps the store's diagnostic load result to ONE user-facing status.
+    /// Healthy results (`.fresh`, `.loaded`) stay `nil` (no noise); rejection
+    /// and recovery surface honestly. The disk itself is NEVER touched here —
+    /// this is presentation state only.
+    private func updateStartupPersistenceStatus(for result: BentoLibraryStore.LoadResult?) {
+        switch result {
+        case .recoveredFromBackup:
+            startupPersistenceStatus = .recoveredFromBackup
+        case .rejected(.unsupportedSchemaVersion(let version)):
+            startupPersistenceStatus = .rejectedUnsupportedSchema(version: version)
+        case .rejected(.unreadableDocuments):
+            startupPersistenceStatus = .rejectedUnreadable
+        default:
+            break
         }
     }
 

@@ -1,6 +1,12 @@
 // swift-tools-version:5.9
 // bentō – local-first music player for macOS
-// M1: app foundation. M2: music sources & discovery (BentoCore + tests).
+// M5 Phase 6: the Plugin-path unsafeFlags were REMOVED from the manifest.
+// Verification showed plain `swift test` is intermittently affected by the
+// known TestingMacros load race, while the documented explicit
+// -load-plugin-library command (README.md) runs the full suite reliably; a
+// toolchain path therefore stays OUT of the manifest (portability).
+// The test target links the app-scoped `bento` module so the shared
+// application-state container (`AppModel`) is regression-testable.
 import PackageDescription
 
 let package = Package(
@@ -22,7 +28,7 @@ let package = Package(
         ),
         .testTarget(
             name: "bentoTests",
-            dependencies: ["BentoCore"],
+            dependencies: ["BentoCore", "bento"],
             path: "Tests/bentoTests"
         )
     ]
