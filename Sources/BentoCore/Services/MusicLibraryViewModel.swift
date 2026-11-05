@@ -8,8 +8,12 @@ import SwiftUI
 ///   run off the main thread (background tasks).
 /// - Metadata extraction is capped at `maxConcurrentMetadataReads` concurrent
 ///   operations to stay gentle with future network-mounted sources.
-/// - Sources and tracks are session-only in M2 (no persistence by design).
-/// - Removing a source only drops in-memory references; files are never touched.
+/// - M5 Phase 1: sources are restored from / persisted to the injected
+///   `BentoLibraryStore`. A nil store means session-only behavior exactly as
+///   in M4 (existing tests and flows are unaffected).
+/// - Removing a source never touches files on disk. Explicit removal retires
+///   the `SourceRecord` (identity kept for future collection orphan
+///   resolution); temporary unavailability keeps the source fully registered.
 @MainActor
 public final class MusicLibraryViewModel: ObservableObject {
     /// How many files are read for metadata in parallel.
@@ -24,11 +28,40 @@ public final class MusicLibraryViewModel: ObservableObject {
     private let metadataReader = TrackMetadataReader()
     private var scanTasks: [UUID: Task<Void, Never>] = [:]
 
+    /// Persistenz-Layer (M5 Phase 1); nil = reines Sitzungsverhalten wie M4.
+    /// Tests greifen via @testable zu.
+    let store: BentoLibraryStore?
+
     /// M3 hook (D1): invoked whenever a source is removed. The playback layer
     /// uses it to stop or continue playback per the approved product rules.
     public var onSourceRemoved: (@MainActor (UUID) -> Void)?
 
-    public init() {}
+    /// Session-only ViewModel wie M4 (keine Persistence) — Bestandsverhalten
+    /// und alle bestehenden Tests bleiben unverändert.
+    public convenience init() {
+        self.init(store: nil)
+    }
+
+    /// ViewModel mit Persistence-Layer. Bei einem konfigurierten Store wird
+    /// das Persistenzdokument geladen (eine Store-Instanz startet grundsätzlich
+    /// im Empty-Zustand) und die Quellen sofort mit ihren originalen IDs
+    /// wiederhergestellt; zugreifbare starten ihre Pipeline-Scans, nicht
+    /// zugreifbare erscheinen mit "unavailable" und bleiben registriert
+    /// (kein Auto-Delete). Bei abgelehnten Daten läuft die Session ohne
+    /// Persistenz-Schreibzugriffe weiter.
+    public init(store: BentoLibraryStore?) {
+        self.store = store
+        if let store {
+            _ = store.load()
+            restorePersistedSources(from: store)
+        }
+    }
+
+    /// App-Einstiegspunkt: Persistence aktiv, bei krankem Dateisystem
+    /// degradierbar auf session-only.
+    public static func createPersistent() -> MusicLibraryViewModel {
+        MusicLibraryViewModel(store: try? BentoLibraryStore.defaultStore())
+    }
 
     /// All tracks across sources for table display (stable, name-sorted).
     public var allTracks: [Track] {
@@ -50,14 +83,38 @@ public final class MusicLibraryViewModel: ObservableObject {
 
     /// Adds (or rescans) an already-approved folder URL. Separate from the
     /// picker so tests and future sources can use the same path.
+    ///
+    /// Persistence (M5 Phase 1): a newly added folder gets a persistent
+    /// SourceRecord immediately (before the scan completes) so it survives
+    /// restarts. Re-adding a folder that was explicitly removed before reuses
+    /// its original persistent source ID (the record returns from the
+    /// retired list) so future collection references can stay resolvable.
     public func addSource(at url: URL) {
-        if let existing = sources.first(where: { $0.url == url.standardizedFileURL }) {
+        let standardized = url.standardizedFileURL
+        if let existing = sources.first(where: { $0.url == standardized }) {
             rescan(sourceID: existing.id)
             return
         }
-        let source = MusicSource(url: url)
+
+        // Persistente ID: Wiederverwendung einer retired Quelle, sonst neu.
+        let retiredRecord = store?.document.retiredSources.first {
+            $0.url == standardized
+        }
+        let source = MusicSource(id: retiredRecord?.id ?? UUID(), url: url)
         sources.append(source)
         startScan(for: source)
+
+        store?.mutate { document in
+            if !document.sources.contains(where: { $0.url == standardized }) {
+                document.sources.append(
+                    SourceRecord(id: source.id, url: source.url, bookmark: nil)
+                )
+            }
+            if let record = retiredRecord,
+               let index = document.retiredSources.firstIndex(where: { $0.id == record.id }) {
+                document.retiredSources.remove(at: index)
+            }
+        }
     }
 
     public func rescan(sourceID: UUID) {
@@ -71,13 +128,63 @@ public final class MusicLibraryViewModel: ObservableObject {
     }
 
     /// Removes the source reference from bentō. NEVER touches files on disk.
+    ///
+    /// Product semantics (M5 Phase 1): explicit removal removes the source
+    /// from the ACTIVE registered list and from the running scan
+    /// configuration, but retires its `SourceRecord` in the persistence
+    /// document (identity + root URL) instead of deleting it — future
+    /// collection references to that source must stay valid, and re-adding
+    /// the same folder restores the original source ID. Temporary
+    /// unavailability (drive offline) never reaches this path.
     public func removeSource(id: UUID) {
         scanTasks[id]?.cancel()
         scanTasks[id] = nil
         sources.removeAll { $0.id == id }
         tracks[id] = nil
         scanStates[id] = nil
+        store?.mutate { document in
+            if let index = document.sources.firstIndex(where: { $0.id == id }) {
+                document.retiredSources.append(document.sources.remove(at: index))
+            }
+        }
         onSourceRemoved?(id)
+    }
+
+    // MARK: - Persistent source restoration (M5 Phase 1)
+
+    /// Restores persisted sources at startup with their ORIGINAL source IDs.
+    ///
+    /// - Accessible sources reuse the existing scan pipeline immediately.
+    /// - Missing/unreadable ones are registered with an `unavailable` scan
+    ///   state and REMAIN persisted — no silent deletion; a later rescue
+    ///   (e.g. remounted NAS) is simply Rescan (existing menu).
+    /// - Duplicate URLs/IDs inside the stored document are skipped
+    ///   defensively; the document itself is NOT rewritten at restore time
+    ///   (restore never writes).
+    private func restorePersistedSources(from store: BentoLibraryStore) {
+        var seenIDs = Set<UUID>()
+        var seenURLs = Set<String>()
+
+        for record in store.document.sources {
+            guard seenIDs.insert(record.id).inserted else { continue }
+            guard seenURLs.insert(record.url.path).inserted else { continue }
+
+            let source = MusicSource(id: record.id, url: record.url)
+            sources.append(source)
+
+            switch SourceAccessController.accessibility(of: source.url) {
+            case .accessible:
+                startScan(for: source)
+            case .missing:
+                scanStates[source.id] = .unavailable(
+                    message: "The folder “\(source.name)” is no longer available."
+                )
+            case .noPermission:
+                scanStates[source.id] = .unavailable(
+                    message: "bentō does not have permission to read “\(source.name)”."
+                )
+            }
+        }
     }
 
     // MARK: - Scan pipeline
@@ -157,7 +264,8 @@ public final class MusicLibraryViewModel: ObservableObject {
                                      title: metadata.title,
                                      artist: metadata.artist,
                                      album: metadata.album,
-                                     duration: metadata.duration)
+                                     duration: metadata.duration,
+                                     sourceRoot: folder)
                     }
                 }
                 var collected: [Track] = []

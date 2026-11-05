@@ -27,6 +27,20 @@ or deletes source music.
   first column. Embedded album artwork loads on demand for the current track
   only (AVFoundation + ImageIO thumbnails off the main thread, bounded
   in-memory cache, generic placeholder when absent); scans stay artwork-free.
+- **M5 Phase 1** – Persistence & stable identity: sources survive restarts
+  (`Application Support/bento/library.json`, atomic writes + last-known-good
+  backup, schema versioning; corrupted data is never silently overwritten —
+  the store falls back to its backup or enters a read-only-safe mode that
+  leaves the on-disk data untouched). Sources are restored with their
+  original persistent IDs at launch and rescanned automatically; temporarily
+  unavailable sources (offline NAS/drive) stay registered and can be
+  rescanned later. Explicitly `Remove Source` retires the record (identity +
+  root URL) instead of deleting it, so future collection references for that
+  source stay resolvable. Tracks carry a persistent `stableRef`
+  (`TrackRef = sourceID + relativePath`) next to the per-scan runtime `id`;
+  it is byte-stable across rescans and restarts. My Music and Playlists
+  fields exist in the document schema but remain empty until later M5
+  phases.
 
 ## Build & Launch
 
@@ -73,13 +87,26 @@ anti-loop protection, source removal during playback, stale-operation
 invalidation, real AVPlayer fixture playback (wav/aiff/caf/m4a-AAC/m4a-ALAC),
 source-file integrity for both scans and playback (provably read-only),
 on-demand artwork extraction (ID3 APIC fixture, bounded thumbnails, corrupt
-payload tolerance), and artwork-store stale-load invalidation plus caching.
+payload tolerance), artwork-store stale-load invalidation plus caching,
+and (M5 Phase 1) `TrackRef` identity validation/serialization, JSON
+persistence roundtrips with atomic writes, backup recovery, unsupported-
+schema and corruption rejection without data overwrites, explicit write-
+failure reporting, source restoration with stable IDs across restarts,
+retirement/re-add identity reuse, duplicate prevention, and the untouched-
+files guarantee over the whole persistence pipeline.
 
-## Architecture (M2 + M3 + M4)
+Note: `swift test` without the flags above can intermittently fail to load
+the `TestingMacros` plugin (a flaky in-process mechanism); the command above
+loads the plugin library explicitly and is the reliable invocation. If a
+compile with interleaved errors occurs, delete `.build/out` once before
+re-running; `-j 1` is another stable fallback.
+
+## Architecture (M2 + M3 + M4 + M5)
 
 ```
 Sources/BentoCore/   testable core (models, access, discovery, metadata, ViewModel)
                      + Playback/ (state model, pure PlaybackQueue, AVPlayer engine)
+                     + Core/Persistence/ (LibraryDocument models + BentoLibraryStore)
 Sources/bento/       thin executable (app entry + SwiftUI placeholder views)
 Tests/bentoTests/    Swift Testing suites (temporary fixture factory, integrity checks)
 ```
@@ -92,6 +119,22 @@ orchestration, concurrency-capped metadata reads) → `PlaybackViewModel`
 `AudioPlaybackEngine` (small protocol; `AVPlayerPlaybackEngine` wraps one
 `AVPlayer` with async asset preparation and per-item observers).
 
+M5 identity & persistence: `TrackRef` (validated `sourceID` +
+root-relative POSIX path; escaping/malformed paths are rejected at
+construction AND at decoding) → `SourceRecord` / `PlaylistRecord` /
+`LibraryDocument` (schema version 1; playlists + myMusic fields reserved) →
+`BentoLibraryStore` (@MainActor; atomic `Data.write(.atomic)` writes to
+`library.json` + a `library.json.bak` last-known-good copy; explicit
+LoadResults/SaveResults; read-only safe mode after unrecoverable loads that
+never overwrites damaged data; no debouncing — every user-initiated change
+persists immediately). `MusicLibraryViewModel` takes an optional store:
+nil = exact M4 session behavior (all existing flows/tests unchanged);
+with a store it restores sources at init (original IDs, automatic scan for
+accessible sources, `unavailable` state for offline ones) and persists
+source additions/removals right away. Removal RETIRES the `SourceRecord`
+into `document.retiredSources` (identity + root URL kept for future orphan
+resolution; re-adding the same folder revives the original ID).
+
 M4 playback presentation: `LibraryView` renders a GeometryReader-sized
 two-column layout — left column = `SourceSectionView` + `NowPlayingView`
 (controls relocated from the retired `PlayerBarView`, shared
@@ -101,13 +144,24 @@ with a first-column playing indicator. Artwork flows
 → `NowPlayingArtworkStore` (@MainActor, session-token invalidation, small
 in-memory cache) → `NowPlayingView`.
 
-## Current limitations (M2–M4)
+## Current limitations (M2–M5 Phase 1)
 
 - Development build is **not sandboxed**; folder access comes from the user's
   explicit choice in the native open panel. Security-scoped bookmarks are a
-  future milestone (once sandboxing ships) — none of that infrastructure is
-  stubbed in the code.
-- Sources, tracks and the playback queue are not stored between launches.
+  future milestone (once sandboxing ships) — the `SourceRecord.bookmark`
+  field is reserved and stays `nil` in Phase 1; none of that infrastructure
+  is active in the code.
+- Sources persist across launches (M5 Phase 1); tracks/filenames reappear via
+  rescan at startup. Track *runtimes* (`Track.id`, queue, playing state) are
+  still session-only by design. My Music and Playlists are schema-reserved
+  but not yet implemented.
+- Track identity is the `(sourceID, relativePath)` pair: renaming or moving a
+  file inside its source makes the old reference resolve as "unavailable" in
+  a future collection context — no fuzzy matching, no silent substitution.
+- bentō's persistence data lives in `Application Support/bento/` only; a
+  corrupted primary file is recovered from the backup in memory and only
+  rewritten at the next user-initiated change; unrecoverable data is never
+  overwritten (read-only safe mode).
 - Table, source list and Now Playing are functional placeholders; the final
   design is created in Figma.
 - Network mounts (NAS) work through the same code path (playback included)

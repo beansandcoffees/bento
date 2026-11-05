@@ -55,30 +55,44 @@ struct LibraryView: View {
 
     // MARK: - Track area switch
 
+    /// M5 Phase 1: restored sources make multi-source configurations the
+    /// norm (e.g. an offline NAS restored as the FIRST source while local
+    /// sources have tracks). The M4 rule "look only at sources.first" would
+    /// then hide all visible content behind one source's blocked state.
+    /// Contained adjustment of the existing display rule:
+    /// - an active scan always drives progress/visibility (as before),
+    /// - with visible content the table itself is shown (as before),
+    /// - with NOTHING visible the first explanatory state is shown.
+    /// For a single source this is behaviorally identical to M4.
+    private var displayState: ScanState? {
+        let states = viewModel.sources.compactMap { viewModel.scanStates[$0.id] }
+
+        if let scanning = states.first(where: {
+            if case .scanning = $0 { return true }
+            return false
+        }) {
+            return scanning
+        }
+
+        if !viewModel.allTracks.isEmpty { return nil }
+
+        return states.first
+    }
+
     @ViewBuilder
     private var trackArea: some View {
-        if let primarySource = viewModel.sources.first,
-           let state = viewModel.scanStates[primarySource.id] {
-            ZStack {
-                TrackListView(
-                    tracks: viewModel.allTracks,
-                    onPlay: playTrack,
-                    playingTrackID: playback.currentTrack?.id,
-                    playbackState: playback.state
-                )
-                .opacity(tracksVisible(with: state) ? 1 : 0)
-
-                if !tracksVisible(with: state) {
-                    trackAreaState(state)
-                }
-            }
-        } else {
+        ZStack {
             TrackListView(
                 tracks: viewModel.allTracks,
                 onPlay: playTrack,
                 playingTrackID: playback.currentTrack?.id,
                 playbackState: playback.state
             )
+            .opacity((displayState.map { tracksVisible(with: $0) } ?? true) ? 1 : 0)
+
+            if let state = displayState, !tracksVisible(with: state) {
+                trackAreaState(state)
+            }
         }
     }
 

@@ -2,7 +2,10 @@ import SwiftUI
 import BentoCore
 
 struct ContentView: View {
-    @StateObject private var viewModel = MusicLibraryViewModel()
+    /// M5 Phase 1: Persistence-backed ViewModel — sources survive restarts,
+    /// restored with their original persistent IDs and scanned on launch.
+    /// A failing persistence directory degrades gracefully to session-only.
+    @StateObject private var viewModel = MusicLibraryViewModel.createPersistent()
     @StateObject private var playback = PlaybackViewModel()
 
     var body: some View {

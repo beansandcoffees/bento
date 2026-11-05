@@ -3,6 +3,13 @@ import Foundation
 /// A track discovered during a scan of a source. Session-only in M2.
 /// `title`/`artist`/`album`/`duration` are display data read from the file;
 /// anything missing stays nil so the UI can fall back gracefully.
+///
+/// M5: besides the per-scan runtime `id` (stable only within a session) every
+/// track carries an optional `stableRef` — the persistent `(sourceID,
+/// relativePath)` identity used by future collection/playlist persistence.
+/// It is `nil` when track construction without a source root (tests, legacy
+/// paths), and never participates in runtime equality or artwork caching,
+/// so playback/selection behavior is unchanged.
 public struct Track: Identifiable, Hashable, Sendable {
     public let id: UUID
     /// Source this discovery belongs to (echo only; Track does not own the file).
@@ -16,9 +23,14 @@ public struct Track: Identifiable, Hashable, Sendable {
     public let artist: String?
     public let album: String?
     public let duration: Double?
+    /// Persistente Identität (M5): `(sourceID, relativePath)` relativ zur
+    /// Quellwurzel; nil, wenn keine Source-Root bekannt war oder der Pfad
+    /// die Quellwurzel verlässt. Siehe `TrackRef`.
+    public let stableRef: TrackRef?
 
     public init(sourceID: UUID, fileURL: URL, title: String? = nil, artist: String? = nil,
-                album: String? = nil, duration: Double? = nil) {
+                album: String? = nil, duration: Double? = nil,
+                sourceRoot: URL? = nil) {
         self.id = UUID()
         self.sourceID = sourceID
         self.fileURL = fileURL
@@ -27,6 +39,10 @@ public struct Track: Identifiable, Hashable, Sendable {
         self.artist = artist
         self.album = album
         self.duration = duration
+        self.stableRef = sourceRoot.flatMap { root in
+            TrackRef.relativePath(of: fileURL, in: root)
+                .flatMap { TrackRef(sourceID: sourceID, relativePath: $0) }
+        }
     }
 
     /// Filename fallback whenever the file has no readable title metadata.
