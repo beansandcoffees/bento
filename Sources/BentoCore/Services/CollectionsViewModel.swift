@@ -135,6 +135,37 @@ public final class CollectionsViewModel: ObservableObject {
         perform(.remove(refs))
     }
 
+    // MARK: - M6.1: Playlist-layer import hooks
+
+    /// M6.1 Authoritative-library integration: the playlist layer turns
+    /// playlist references into My Music members — either WITHIN its own
+    /// single store mutation (store mode, write-through into the document)
+    /// or into the in-memory membership (session-only mode). So the
+    /// collection observers and the session membership stay correct, the
+    /// playlist layer reports the import via this method AFTER the change
+    /// was applied (never after `.skippedReadOnly`).
+    ///
+    /// Store mode: nothing more is written here (the document lives in the
+    /// shared store); only the observer counter reflects the import.
+    /// Session-only mode: the references are appended to the in-memory
+    /// membership (duplicate-free, requested order preserved).
+    public func notePlaylistImported(_ refs: [TrackRef]) {
+        guard !refs.isEmpty else { return }
+        if store != nil {
+            membershipVersion += 1
+            return
+        }
+        var seen = Set(sessionMembership)
+        var addedAny = false
+        for ref in refs where seen.insert(ref).inserted {
+            sessionMembership.append(ref)
+            addedAny = true
+        }
+        if addedAny {
+            membershipVersion += 1
+        }
+    }
+
     /// Clears the surfaced persistence warning after the user acknowledged it.
     public func clearPersistenceFailure() {
         persistenceFailureMessage = nil

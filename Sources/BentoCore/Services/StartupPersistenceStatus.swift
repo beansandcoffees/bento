@@ -29,6 +29,13 @@ public enum StartupPersistenceStatus: Equatable, Sendable {
     /// Read-only safe mode.
     case rejectedUnreadable
 
+    /// The v1→v2 schema migration (M6.1) could not complete safely. The
+    /// carried failure kind decides what the copy may promise:
+    /// - snapshot problems keep the session READ-ONLY (no secured data).
+    /// - a failed migration save keeps the migrated state live in memory;
+    ///   the original data is safe on disk and a snapshot was created.
+    case migrationBlocked(BentoLibraryStore.MigrationFailure)
+
     /// Concise, non-blocked UI copy. Never claims a failed save succeeded;
     /// never promises automatic repair. Data on disk is described as untouched
     /// wherever that is true (store contract).
@@ -42,6 +49,13 @@ public enum StartupPersistenceStatus: Equatable, Sendable {
             return "This library file was written by a newer app version, so bentō cannot read it. Nothing was changed or overwritten: the file stays untouched on disk, and this session runs in read-only mode (changes cannot be saved)."
         case .rejectedUnreadable:
             return "bentō cannot read its library file or its backup, so this session runs in read-only mode to protect your data. Nothing was changed or overwritten, and changes cannot be saved."
+        case .migrationBlocked(let failure):
+            switch failure {
+            case .snapshotNotAvailable(let reason):
+                return "bentō needs to upgrade your library to the current version, but could not secure a safety copy of your existing data first (\(reason)). Nothing was changed or overwritten, and this session runs in read-only mode (changes cannot be saved) until the problem is solved."
+            case .persistenceFailed(let reason):
+                return "bentō upgraded your library collections and secured a safety copy of the original data, but saving the upgraded data failed (\(reason)). Your original library data is untouched on disk; the upgrade is active in this session and completes permanently with your next successful change or restart."
+            }
         }
     }
 }

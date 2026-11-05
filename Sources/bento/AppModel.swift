@@ -67,7 +67,10 @@ final class AppModel: ObservableObject {
         self.playback = PlaybackViewModel(engine: engine ?? AVPlayerPlaybackEngine())
         self.navigation = LibraryNavigationModel()
         self.collections = CollectionsViewModel(store: store)
-        self.playlists = PlaylistsViewModel(store: store)
+        // M6.1: the playlist layer performs authoritative My Music imports
+        // inside its own atomic document mutations; the optional coupling
+        // keeps collection observers and session-only membership in sync.
+        self.playlists = PlaylistsViewModel(store: store, collections: collections)
 
         // D1 wiring (previously done in `ContentView.onAppear`): the removal
         // of a source first updates playback (stop-or-continue), then routes

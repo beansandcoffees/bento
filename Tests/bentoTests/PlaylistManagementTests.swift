@@ -303,6 +303,9 @@ struct PlaylistManagementTests {
         _ = fixture.collections.addToMyMusic([try fixture.track(named: "A Song.wav")])
         _ = fixture.collections.addToMyMusic([try fixture.track(named: "B Song.wav")])
 
+        // M6.1: the playlist adds already imported A, B and C into My Music.
+        #expect(fixture.collections.myMusicCount == 3)
+
         // Remove the middle entry from ONLY playlist Alpha.
         let outcome = fixture.playlists.removeRefs(
             [try fixture.track(named: "B Song.wav").stableRef!], from: idA
@@ -314,7 +317,9 @@ struct PlaylistManagementTests {
 
         // Beta and My Music are completely untouched — and no file was removed.
         #expect(fixture.playlists.trackRefs(of: idB) == refs)
-        #expect(fixture.collections.myMusicCount == 2)
+        #expect(fixture.collections.myMusicCount == 3,
+                "removing a playlist entry never cascades into My Music (M6.1)")
+        #expect(fixture.store.document.myMusic == refs)
         #expect(FileManager.default.fileExists(atPath: fixture.root.appendingPathComponent("B Song.wav").path))
 
         // Removing a ref that is not a member changes nothing.
@@ -326,20 +331,189 @@ struct PlaylistManagementTests {
         )
     }
 
-    @Test("Playlist independence: My Music membership never rides along with playlist ops")
-    func myMusicIsolation() async throws {
-        let fixture = try await makeLibrary(["A Song.wav", "B Song.wav"], label: "pl-isolate")
+    @Test("M6.1 subset rule: playlist add makes the track a My Music member atomically")
+    func playlistAddImportsIntoMyMusic() async throws {
+        let fixture = try await makeLibrary(["A Song.wav", "B Song.wav"], label: "pl-subset")
         defer { cleanup(fixture) }
 
         let id = try #require(fixture.playlists.createPlaylist(named: "Solo").playlistID)
-        _ = fixture.playlists.addTracks([try fixture.track(named: "A Song.wav")], to: id)
-        #expect(fixture.collections.myMusicRefs.isEmpty)   // NOT auto-added
 
-        // And the reverse direction: adding to My Music does not add to playlists.
+        // Adding a SOURCE track to a playlist imports it into My Music
+        // atomically (the playlist organizes tracks belonging to My Music).
+        let outcome = fixture.playlists.addTracks(
+            [try fixture.track(named: "A Song.wav")], to: id
+        )
+        #expect(outcome == .persisted)
+        let refA = try fixture.track(named: "A Song.wav").stableRef!
+        #expect(fixture.playlists.trackRefs(of: id) == [refA])
+        #expect(fixture.collections.myMusicRefs == [refA])
+        #expect(fixture.store.document.myMusic == [refA])
+
+        // Reverse direction (unchanged rule): adding to My Music never adds
+        // the track to playlists.
         _ = fixture.collections.addToMyMusic([try fixture.track(named: "B Song.wav")])
-        #expect(fixture.playlists.trackRefs(of: id) ==
-                [try fixture.track(named: "A Song.wav").stableRef!])
-        #expect(fixture.store.document.myMusic.count == 1)
+        #expect(fixture.playlists.trackRefs(of: id) == [refA])
+        #expect(fixture.store.document.myMusic ==
+                [refA, try fixture.track(named: "B Song.wav").stableRef!])
+    }
+
+    @Test("A track already in My Music only changes the playlist membership")
+    func playlistAddIsNoOpForExistingMembers() async throws {
+        let fixture = try await makeLibrary(["A Song.wav"], label: "pl-subset-member")
+        defer { cleanup(fixture) }
+
+        let id = try #require(fixture.playlists.createPlaylist(named: "Member").playlistID)
+        _ = fixture.collections.addToMyMusic([try fixture.track(named: "A Song.wav")])
+        let myMusicBefore = fixture.store.document.myMusic
+
+        #expect(fixture.playlists.addTracks(
+            [try fixture.track(named: "A Song.wav")], to: id) == .persisted)
+        #expect(fixture.playlists.trackRefs(of: id).count == 1)
+        #expect(fixture.store.document.myMusic == myMusicBefore,
+                "already-imported membership: no duplicate, no My Music rewrite")
+    }
+
+    @Test("Re-adding an already-contained ref is a no-op: no duplicate, no write")
+    func duplicatePlaylistAddAvoidsWrites() async throws {
+        let fixture = try await makeLibrary(["A Song.wav"], label: "pl-subset-dup")
+        defer { cleanup(fixture) }
+
+        let id = try #require(fixture.playlists.createPlaylist(named: "Dup").playlistID)
+        _ = fixture.playlists.addTracks([try fixture.track(named: "A Song.wav")], to: id)
+        let documentBefore = fixture.store.document
+
+        let outcome = fixture.playlists.addTracks(
+            [try fixture.track(named: "A Song.wav")], to: id
+        )
+        #expect(outcome == .unchanged)
+        #expect(fixture.store.document == documentBefore)
+    }
+
+    @Test("Batch add: playlist and My Music import both follow the REQUESTED order")
+    func batchImportOrderMatchesPlaylistOrder() async throws {
+        let fixture = try await makeLibrary(
+            ["A Song.wav", "B Song.wav", "C Song.wav"], label: "pl-subset-batch"
+        )
+        defer { cleanup(fixture) }
+
+        let id = try #require(fixture.playlists.createPlaylist(named: "Batch").playlistID)
+        _ = fixture.playlists.addTracks(
+            [try fixture.track(named: "C Song.wav"),
+             try fixture.track(named: "A Song.wav"),
+             try fixture.track(named: "B Song.wav")],
+            to: id
+        )
+        let expected: [TrackRef] = [
+            try fixture.track(named: "C Song.wav").stableRef!,
+            try fixture.track(named: "A Song.wav").stableRef!,
+            try fixture.track(named: "B Song.wav").stableRef!
+        ]
+        #expect(fixture.playlists.trackRefs(of: id) == expected)
+        #expect(fixture.store.document.myMusic == expected,
+                "the import keeps the same order as the playlist additions")
+
+        // A mixed batch only imports the genuinely NEW refs (after existing
+        // members), in requested order.
+        _ = fixture.playlists.addTracks(
+            [try fixture.track(named: "A Song.wav"),
+             try fixture.track(named: "B Song.wav")],
+            to: id
+        )
+        #expect(fixture.store.document.myMusic == expected, "nothing new")
+    }
+
+    @Test("The same TrackRef can live in MULTIPLE playlists; My Music holds it once")
+    func sameTrackInMultiplePlaylists() async throws {
+        let fixture = try await makeLibrary(["A Song.wav", "B Song.wav"], label: "pl-multi")
+        defer { cleanup(fixture) }
+
+        let idA = try #require(fixture.playlists.createPlaylist(named: "Alpha").playlistID)
+        let idB = try #require(fixture.playlists.createPlaylist(named: "Beta").playlistID)
+        let refA = try fixture.track(named: "A Song.wav").stableRef!
+
+        _ = fixture.playlists.addTracks([try fixture.track(named: "A Song.wav")], to: idA)
+        _ = fixture.playlists.addTracks([try fixture.track(named: "A Song.wav")], to: idB)
+        _ = fixture.playlists.addTracks([try fixture.track(named: "B Song.wav")], to: idB)
+
+        #expect(fixture.playlists.trackRefs(of: idA) == [refA])
+        #expect(fixture.playlists.trackRefs(of: idB) ==
+                [refA, try fixture.track(named: "B Song.wav").stableRef!])
+        #expect(fixture.store.document.myMusic.count == 2,
+                "one stable TrackRef, one My Music membership, two playlists")
+    }
+
+    @Test("M6.1 transitional exception: removing from My Music keeps the playlist entry")
+    func removeFromMyMusicKeepsPlaylistEntry() async throws {
+        let fixture = try await makeLibrary(["A Song.wav"], label: "pl-transition")
+        defer { cleanup(fixture) }
+
+        let id = try #require(fixture.playlists.createPlaylist(named: "Transition").playlistID)
+        _ = fixture.playlists.addTracks([try fixture.track(named: "A Song.wav")], to: id)
+
+        // Never silently delete playlist memberships in M6.1: the removal
+        // affects ONLY the My Music collection.
+        #expect(fixture.collections.removeFromMyMusic(
+            [try fixture.track(named: "A Song.wav")]) == .persisted)
+        let refA = try fixture.track(named: "A Song.wav").stableRef!
+        #expect(fixture.collections.myMusicRefs.isEmpty)
+        #expect(fixture.playlists.trackRefs(of: id) == [refA],
+                "no cascade in M6.1 — the confirmation flow arrives with M6.2")
+        #expect(FileManager.default.fileExists(
+            atPath: fixture.root.appendingPathComponent("A Song.wav").path))
+
+        // And the removed membership is never re-imported at a later launch:
+        let reloaded = try BentoLibraryStore(directory: fixture.storeDirectory)
+        #expect(reloaded.load() == .loaded)
+        #expect(reloaded.document.myMusic.isEmpty,
+                "a stale playlist reference must not re-import removed membership")
+        #expect(reloaded.document.playlists.first?.trackRefs == [refA])
+    }
+
+    @Test("Read-only store: playlist auto-import is refused and on-disk data stays untouched")
+    func readOnlyStorePreventsPlaylistAutoImport() async throws {
+        let storeDirectory = TestLibraryFactory.makeRoot("pl-subset-readonly")
+        defer { try? FileManager.default.removeItem(at: storeDirectory) }
+
+        // A future schema version puts the store into read-only safe mode.
+        var future = LibraryDocument(playlists: [PlaylistRecord(name: "Existing")])
+        future.schemaVersion = 99
+        let payload = try JSONEncoder().encode(future)
+        let url = storeDirectory.appendingPathComponent("library.json")
+        try payload.write(to: url)
+        let bytesBefore = try Data(contentsOf: url)
+
+        let store = try BentoLibraryStore(directory: storeDirectory)
+        _ = store.load()
+        #expect(!store.canPersist)
+
+        let playlists = PlaylistsViewModel(store: store)
+        let ref = TrackRef(sourceID: UUID(), relativePath: "x.wav")!
+        let outcome = playlists.addRefs([ref], to: try #require(future.playlists.first?.id))
+        #expect(outcome == .unchanged,
+                "read-only mode shows the EMPTY working document (store contract)")
+        #expect(store.document.myMusic.isEmpty)
+        #expect(try Data(contentsOf: url) == bytesBefore,
+                "the future-schema document stays byte-identical")
+    }
+
+    @Test("Session-only mode: the atomic import feeds the in-memory My Music membership")
+    func sessionOnlyImportFeedsCollectionMembership() async throws {
+        let collections = CollectionsViewModel(store: nil)
+        let playlists = PlaylistsViewModel(store: nil, collections: collections)
+
+        let created = playlists.createPlaylist(named: "Session Mix")
+        #expect(created.outcome == .appliedSessionOnly)
+        let id = try #require(created.playlistID)
+        let ref = TrackRef(sourceID: UUID(), relativePath: "Album/01.mp3")!
+
+        #expect(playlists.addRefs([ref], to: id) == .appliedSessionOnly)
+        #expect(playlists.trackRefs(of: id) == [ref])
+        #expect(collections.myMusicRefs == [ref],
+                "session playlists import into the session collection")
+
+        // Duplicates stay impossible without persistence, too.
+        #expect(playlists.addRefs([ref], to: id) == .unchanged)
+        #expect(collections.myMusicRefs == [ref])
     }
 
     @Test("file-safety contract: playlist operations never touch source files (integrity snapshot)")

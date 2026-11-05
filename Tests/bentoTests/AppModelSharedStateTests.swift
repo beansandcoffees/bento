@@ -89,6 +89,30 @@ struct AppModelSharedStateTests {
                 "recovered membership content must survive the new save")
     }
 
+    @Test("A M5/v1 library migrates at boot and surfaces NO error status")
+    func migratedV1LibraryBootsSilently() throws {
+        let storeDir = TestLibraryFactory.makeRoot("appmodel-migrated")
+        defer { try? FileManager.default.removeItem(at: storeDir) }
+
+        // PlaylistRecord needs its dateCreated for decodability; time 0 is
+        // the default DateDecodingStrategy (.deferredToDate) epoch value.
+        let v1: [UInt8] = Array(#"{"schemaVersion":1,"sources":[],"myMusic":[],"playlists":[{"dateCreated":0,"id":"11111111-1111-1111-1111-111111111111","name":"Imported","trackRefs":[{"sourceID":"22222222-2222-2222-2222-222222222222","relativePath":"Album/Track.mp3"}]}],"retiredSources":[]}"#.utf8)
+        try Data(v1).write(to: storeDir.appendingPathComponent("library.json"))
+
+        let store = try BentoLibraryStore(directory: storeDir)
+        let app = AppModel(store: store)
+
+        // A successful migration is a healthy boot — no startup advisory.
+        #expect(app.library.startupPersistenceStatus == nil)
+        #expect(store.canPersist)
+        #expect(store.document.schemaVersion == LibraryDocument.currentSchemaVersion)
+        #expect(store.document.myMusic.count == 1,
+                "the playlist-only M5 reference now belongs to My Music")
+        #expect(app.collections.myMusicRefs.count == 1)
+        #expect(store.document.playlists[0].name == "Imported",
+                "playlist identity survives the migration through the app model")
+    }
+
     // MARK: - Removal routing through the container
 
     @Test("Removing a shared source stops playback and reroutes navigation")

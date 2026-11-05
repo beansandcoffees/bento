@@ -43,27 +43,35 @@ public struct PlaylistRecord: Identifiable, Hashable, Codable, Sendable {
 }
 
 /// Anker der gesamten bentō-Persistenz (M5 Phase 1): Schema-Version,
-/// registrierte Quellen und die (in Phase 1 noch leeren) Sammlungsfelder.
+/// registrierte Quellen und die Sammlungsfelder.
 ///
 /// Schema versioning:
 /// - `currentSchemaVersion` gibt die das aktuelle Lese-/Schreibformat an.
-/// - Ein Dokument mit höherer Version wird NICHT überschrieben (Künftige
+///   **Version 2 (M6.1)** ist das "autoritative Bibliothek"-Schema: Playlist-
+///   Membership ist eine Teilmenge der My-Music-Membership. Alte v1-Dokumente
+///   werden beim Laden einmalig deterministisch migriert
+///   (`LibraryMigration`), gesichert durch einen einmaligen
+///   Pre-Migration-Snapshot von `BentoLibraryStore`.
+/// - Ein Dokument mit höherer Version wird NICHT überschrieben (künftige
 ///   App-Versionen migrieren); die Datei bleibt unverändert auf Disk.
 /// - `retiredSources` ist die kleinste saubere Darstellung für zukünftige
 ///   Orphan-Auflösung: nach explizitem Entfernen einer Quelle bleibt ihre
 ///   Identität + Wurzel-URL hier erhalten. Wird derselbe Ordner später wieder
 ///   hinzugefügt, kehrt der Datensatz mit UNVERÄNDERTER Quell-ID zurück —
 ///   dadurch brechen spätere My-Music-/Playlist-Referenzen bei einem
-///   Entfernen-Wieders hinzufügen-Zyklus nicht.
+///   Entfernen-Wiederhinzufügen-Zyklus nicht.
 public struct LibraryDocument: Codable, Equatable, Sendable {
-    public static let currentSchemaVersion = 1
+    public static let currentSchemaVersion = 2
 
     public var schemaVersion: Int
     /// Aktive (registrierte) Quellen — stabil über App-Neustarts.
     public var sources: [SourceRecord]
-    /// Zukünftiges "My Music"-Membership (Phase 1: IMMER leer).
+    /// Autoritative My-Music-Membership in Einfügereihenfolge (M6.1):
+    /// jede Playlist-Referenz MUSS Mitglied hier sein (Teilmengen-Invariante).
     public var myMusic: [TrackRef]
-    /// Zukünftige Playlists (Phase 1: IMMER leer).
+    /// Playlists in Erstellungsreihenfolge (M6.1): jede `trackRefs`-Referenz
+    /// gehört ebenfalls zu My Music — dieselbe stabile TrackRef-Identität
+    /// besitzt dieselbe Original-Datei, egal in wie vielen Playlists sie steht.
     public var playlists: [PlaylistRecord]
     /// Identitätentrie explizit entfernter Quellen (Orphan-Auflösung).
     public var retiredSources: [SourceRecord]

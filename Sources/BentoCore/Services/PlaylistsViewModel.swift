@@ -1,6 +1,7 @@
 import Foundation
 
-/// M5 Phase 4: owns ALL playlist management operations for bentō.
+/// M5 Phase 4, extended by M6.1: owns ALL playlist management operations for
+/// bentō.
 ///
 /// Architecture rules (mirrors `CollectionsViewModel` deliberately):
 /// - **One authoritative state**: the `playlists` array inside the shared
@@ -13,22 +14,32 @@ import Foundation
 ///   (`sourceID`, `relativePath`) — never on the per-scan runtime `Track.id`.
 ///   A playlist therefore keeps its entries across restarts, rescans,
 ///   temporarily offline sources and explicitly removed (retired) sources.
+/// - **M6.1 authoritative-library subset rule**: adding references to a
+///   playlist makes them My Music members too, in ONE atomic document
+///   mutation (playlist append + My Music append). There is never a
+///   persisted state where a playlist entry exists without its My Music
+///   membership. The same TrackRef may appear in MANY different playlists
+///   simultaneously — they all reference the SAME original audio file.
 /// - **Insertion order is preserved**; adding an existing reference does not
 ///   create duplicates (`.unchanged` outcome). Removal keeps the order of
 ///   the remaining entries.
-/// - **Independence from My Music**: adding to a playlist never touches the
-///   `myMusic` membership and vice versa. Playlists and My Music only ever
-///   appear as SEPARATE arrays in the document.
+/// - **M6.1 transitional exception (closed in M6.2)**: removing references
+///   from a playlist — and removing tracks from My Music — never cascades
+///   into the other collection. Playlist entries may therefore TEMPORARILY
+///   outlive their My Music membership after an explicit removal; nothing is
+///   ever deleted silently, and the startup migration never re-adds
+///   intentionally removed tracks.
 /// - **File safety contract**: playlist operations only write reference
-///   lists inside bentō's own persistence document. Original audio files
-///   are never copied, moved, renamed, retagged, loaded for writing, or
-///   deleted. Removing a playlist entry is NOT deleting the audio file.
+///   lists inside bentō's own persistence document. Original audio files are
+///   never copied, moved, renamed, retagged, loaded for writing, or deleted.
+///   Removing a playlist entry is NOT deleting the audio file.
 /// - Store == nil (session-only behavior, e.g. a sick persistence
 ///   directory): playlists live purely in memory and mutations report
 ///   `.appliedSessionOnly`.
 /// - **No misleading saves**: read-only mode never applies the change at
 ///   all (store contract); an explicit write failure reports through
 ///   `persistenceFailureMessage` and is reflected by `.notPersisted`.
+///
 @MainActor
 public final class PlaylistsViewModel: ObservableObject {
 
@@ -72,6 +83,13 @@ public final class PlaylistsViewModel: ObservableObject {
     /// playlists (degraded mode; the app still works for this session).
     private let store: BentoLibraryStore?
 
+    /// M6.1: the shared collection owner (optional coupling for the app's
+    /// model graph). Used ONLY for (a) session-only My Music imports and
+    /// (b) refreshing collection observers after an auto-import; all
+    /// store-mode membership writing happens inside THIS class's own single
+    /// document mutation, never through the collections layer.
+    private weak var collections: CollectionsViewModel?
+
     /// Only used when `store == nil`. Kept in insertion order.
     private var sessionPlaylists: [PlaylistRecord] = []
 
@@ -100,8 +118,15 @@ public final class PlaylistsViewModel: ObservableObject {
     /// `CollectionsViewModel` use, and must already be loaded (the library
     /// ViewModel loads in its own init). A nil store means session-only
     /// behavior (degraded persistence).
-    public init(store: BentoLibraryStore?) {
+    ///
+    /// The optional `collections` coupling (M6.1) wires the authoritative
+    /// My Music import: in the app graph both VMs share the SAME store and
+    /// the playlist layer performs membership imports through its own
+    /// document mutations. Session-only playlists need the coupling to feed
+    /// the in-memory collection membership.
+    public init(store: BentoLibraryStore?, collections: CollectionsViewModel? = nil) {
         self.store = store
+        self.collections = collections
     }
 
     // MARK: - Default naming
@@ -232,24 +257,116 @@ public final class PlaylistsViewModel: ObservableObject {
     /// order (the caller passes rows in displayed table order). Duplicate
     /// refs — within the batch or already in the playlist — are skipped;
     /// unaffected when the playlist already contains everything.
+    ///
+    /// M6.1: the playlist addition atomically imports missing references
+    /// into My Music (see `addRefs(_:to:)`).
     @discardableResult
     public func addTracks(_ tracks: [Track], to playlistID: UUID) -> MutationOutcome {
         addRefs(tracks.compactMap(\.stableRef), to: playlistID)
     }
 
-    /// See `addTracks(_:to:)`; nil-`stableRef` entries are harmless.
+    /// Adds references to ONE playlist AND — authoritative-library rule
+    /// (M6.1) — atomically to My Music: a playlist can only ever organize
+    /// tracks that belong to All My Music.
+    ///
+    /// Semantics (implemented in ONE `store.mutate`):
+    /// 1. Identify refs not already in the TARGET playlist (duplicates inside
+    ///    the batch are also collapsed), preserving the requested order.
+    /// 2. Append exactly those refs to the playlist (at the end).
+    /// 3. Append any of them that are not yet My Music members to My Music
+    ///    (at the end, requested order). Already-imported refs change
+    ///    nothing there — no duplicate, no rewrite.
+    /// 4. Persist BOTH membership changes through ONE document mutation:
+    ///    the playlist entry and its My Music membership are never observable
+    ///    separately on disk. Membership in OTHER playlists is untouched.
+    ///
+    /// Nothing new at all (every ref already a playlist member) reports
+    /// `.unchanged` and does not write. Session-only mode applies both
+    /// changes together in-memory. Original audio files are never touched.
     @discardableResult
     public func addRefs(_ refs: [TrackRef], to playlistID: UUID) -> MutationOutcome {
-        guard var record = playlist(withID: playlistID) else { return .unchanged }
+        guard let record = playlist(withID: playlistID) else { return .unchanged }
 
-        var seen = Set(record.trackRefs)
-        var additions: [TrackRef] = []
-        for ref in refs where seen.insert(ref).inserted {
-            additions.append(ref)
+        // 1. Playlist additions: requested order, dedupe in-batch + target.
+        var seenPlaylist = Set(record.trackRefs)
+        var playlistAdditions: [TrackRef] = []
+        for ref in refs where seenPlaylist.insert(ref).inserted {
+            playlistAdditions.append(ref)
         }
-        guard !additions.isEmpty else { return .unchanged }
-        record.trackRefs.append(contentsOf: additions)   // append at the END
-        return persist(record).outcome
+        guard !playlistAdditions.isEmpty else { return .unchanged }
+
+        // 2. My Music import set (only genuinely missing members), computed
+        //    from the CURRENT membership before the mutation.
+        let currentMembership = myMusicRefs
+        var seenMusic = Set(currentMembership)
+        var importAdditions: [TrackRef] = []
+        for ref in playlistAdditions where seenMusic.insert(ref).inserted {
+            importAdditions.append(ref)
+        }
+
+        var updated = record
+        updated.trackRefs.append(contentsOf: playlistAdditions)
+
+        guard let store else {
+            // Session-only mode: both collection changes in one memory step.
+            if let index = sessionPlaylists.firstIndex(where: { $0.id == playlistID }) {
+                sessionPlaylists[index] = updated
+            } else {
+                sessionPlaylists.append(updated)
+            }
+            if !importAdditions.isEmpty {
+                collections?.notePlaylistImported(importAdditions)
+            }
+            playlistsVersion += 1
+            return .appliedSessionOnly
+        }
+
+        // 3. ONE mutation carries playlist membership AND My Music import —
+        //    there is never a persisted intermediate state between them.
+        let outcome = store.mutate { document in
+            if let index = document.playlists.firstIndex(where: { $0.id == playlistID }) {
+                document.playlists[index] = updated
+            } else {
+                document.playlists.append(updated)
+            }
+            var imported = Set(document.myMusic)
+            for ref in playlistAdditions where imported.insert(ref).inserted {
+                document.myMusic.append(ref)
+            }
+        }
+        switch outcome {
+        case .saved, .savedWithoutBackup:
+            playlistsVersion += 1
+            persistenceFailureMessage = nil
+            collections?.notePlaylistImported(importAdditions)
+            return .persisted
+
+        case .skippedReadOnly:
+            // Store contract: nothing applied in memory, nothing on disk.
+            persistenceFailureMessage = Self.readOnlyFailureMessage
+            return .notPersisted(reason: "persistence is in read-only safe mode")
+
+        case .failed(let reason):
+            // The store's working copy already carries BOTH changes (the
+            // document mutation happens before the save attempt), so the
+            // session state is live — but we say honestly that it was not
+            // saved to disk and may be lost on quit.
+            playlistsVersion += 1
+            persistenceFailureMessage =
+                "The playlist changed, but saving failed (\(reason)). The change may be lost when bentō quits."
+            collections?.notePlaylistImported(importAdditions)
+            return .notPersisted(reason: reason)
+        }
+    }
+
+    /// The authoritative My Music membership the import checks against:
+    /// store mode reads the shared document; session-only mode reads the
+    /// coupled collection owner. With neither of the two (bare test
+    /// fixtures), there is no membership representation to honor — imports
+    /// stay empty.
+    private var myMusicRefs: [TrackRef] {
+        if let store { return store.document.myMusic }
+        return collections?.myMusicRefs ?? []
     }
 
     /// Removes references from ONE playlist. Affects ONLY that playlist:

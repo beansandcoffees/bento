@@ -54,7 +54,9 @@ public final class MusicLibraryViewModel: ObservableObject {
     /// wiederhergestellt; zugreifbare starten ihre Pipeline-Scans, nicht
     /// zugreifbare erscheinen mit "unavailable" und bleiben registriert
     /// (kein Auto-Delete). Bei abgelehnten Daten läuft die Session ohne
-    /// Persistenz-Schreibzugriffe weiter.
+    /// Persistenz-Schreibzugriffe weiter. Gefundene v1-Dokumente werden beim
+    /// Laden deterministisch auf Schema v2 migriert (M6.1); ein blockierter
+    /// Upgrade-Versuch wird über den Startup-Status sichtbar gemacht.
     public init(store: BentoLibraryStore?) {
         self.store = store
         if let store {
@@ -69,8 +71,9 @@ public final class MusicLibraryViewModel: ObservableObject {
     }
 
     /// Maps the store's diagnostic load result to ONE user-facing status.
-    /// Healthy results (`.fresh`, `.loaded`) stay `nil` (no noise); rejection
-    /// and recovery surface honestly. The disk itself is NEVER touched here —
+    /// Healthy results (`.fresh`, `.loaded`, successful `.migrated`) stay
+    /// `nil` (no noise); rejection, recovery and blocked migrations surface
+    /// honestly. The disk itself is NEVER touched here —
     /// this is presentation state only.
     private func updateStartupPersistenceStatus(for result: BentoLibraryStore.LoadResult?) {
         switch result {
@@ -80,7 +83,10 @@ public final class MusicLibraryViewModel: ObservableObject {
             startupPersistenceStatus = .rejectedUnsupportedSchema(version: version)
         case .rejected(.unreadableDocuments):
             startupPersistenceStatus = .rejectedUnreadable
+        case .migrationFailed(let failure):
+            startupPersistenceStatus = .migrationBlocked(failure)
         default:
+            // .fresh / .loaded / successful migration: healthy boot.
             break
         }
     }
