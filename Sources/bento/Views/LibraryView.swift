@@ -1,9 +1,9 @@
 import SwiftUI
 import BentoCore
 
-/// Right content area (M5 Phase 2, extended in M5 Phase 3) — the native track
-/// table as the PRIMARY content, driven by the sidebar selection owned by
-/// `LibraryNavigationModel`.
+/// Right content area (M5 Phase 2, extended in M5 Phase 3 + 4) — the native
+/// track table as the PRIMARY content, driven by the sidebar selection owned
+/// by `LibraryNavigationModel`.
 ///
 /// - A selected source shows ONLY that source's tracks, with its scan /
 ///   loading / error / unavailable / empty states. A small checkmark column
@@ -12,15 +12,17 @@ import BentoCore
 ///   stored insertion order. Unavailable references stay visible with a safe
 ///   fallback display and are excluded from playback. Scanned source tracks
 ///   are deliberately NOT treated as curated content.
-/// - A Playlist selection keeps its honest "not available yet" state
-///   (Phase 4 scope).
+/// - A selected playlist (Phase 4) shows its stored tracks in SAVED order,
+///   resolved against the current scan state with the SAME Phase 3
+///   resolution logic (unavailable entries stay visible, never play, and
+///   never leave the playlist automatically).
 ///
 /// Playback is independent of navigation: switching destinations keeps
 /// playback running; the playing indicator appears only when the currently
 /// playing track is part of the DISPLAYED contents.
 ///
 /// Persistent-membership failures (read-only safe mode, write errors) surface
-/// as an inline warning banner below the header.
+/// as an inline warning banner below the header (collections AND playlists).
 ///
 /// Placeholder layout only; final design will come from Figma.
 struct LibraryView: View {
@@ -29,6 +31,8 @@ struct LibraryView: View {
     @ObservedObject var navigation: LibraryNavigationModel
     /// Phase 3: shared collection state (same store as `viewModel`).
     @ObservedObject var collections: CollectionsViewModel
+    /// Phase 4: shared playlist state (same store as `viewModel`).
+    @ObservedObject var playlists: PlaylistsViewModel
 
     var body: some View {
         VStack(spacing: 0) {
@@ -73,31 +77,36 @@ struct LibraryView: View {
             return viewModel.sources.first { $0.id == id }?.name ?? "Music Source"
         case .myMusic:
             return "All My Music"
-        case .playlist:
-            return "Playlist"
+        case .playlist(let id):
+            return playlists.playlist(withID: id)?.name ?? "Playlist"
         case nil:
             return "bentō"
         }
     }
 
     /// Track count for real displayable content: the selected source's scan
-    /// result, or the curated collection size (Phase 3).
+    /// result, the curated collection size (Phase 3), or the playlist's
+    /// stored entry count (Phase 4 — unavailable entries stay visible, so
+    /// they are counted like All My Music counts them).
     private var headerTrackCount: Int? {
         switch navigation.selection {
         case .source(let id):
             return viewModel.sourceTracks(for: id).count
         case .myMusic:
             return collections.myMusicCount
-        case .playlist, nil:
+        case .playlist(let id):
+            return playlists.playlist(withID: id)?.trackRefs.count
+        case nil:
             return nil
         }
     }
 
     /// Most recent persistence failure surfaced as an inline warning — the
     /// UI never claims a membership change was saved when it was not.
+    /// Playlist operations report through the same banner mechanism.
     @ViewBuilder
     private var persistenceFailureBanner: some View {
-        if let message = collections.persistenceFailureMessage {
+        if let message = persistenceFailureMessage {
             HStack(spacing: 6) {
                 Image(systemName: "exclamationmark.triangle.fill")
                     .font(.caption)
@@ -108,13 +117,22 @@ struct LibraryView: View {
                     .lineLimit(3)
                 Spacer(minLength: 8)
                 Button("Dismiss") {
-                    collections.clearPersistenceFailure()
+                    clearPersistenceFailure()
                 }
                 .controlSize(.small)
             }
             .padding(.horizontal, 16)
             .padding(.bottom, 6)
         }
+    }
+
+    private var persistenceFailureMessage: String? {
+        playlists.persistenceFailureMessage ?? collections.persistenceFailureMessage
+    }
+
+    private func clearPersistenceFailure() {
+        playlists.clearPersistenceFailure()
+        collections.clearPersistenceFailure()
     }
 
     // MARK: - Track area
@@ -132,12 +150,8 @@ struct LibraryView: View {
             sourceTrackArea(sourceID: id)
         case .myMusic:
             myMusicTrackArea
-        case .playlist:
-            ContentUnavailableView {
-                Label("Not Available Yet", systemImage: "list.bullet.rectangle")
-            } description: {
-                Text("Playlists arrive in a later phase of this release. Your sources' tracks remain untouched.")
-            }
+        case .playlist(let id):
+            playlistTrackArea(playlistID: id)
         case nil:
             // Only reachable before the first reconcile; seeded on start.
             ContentUnavailableView {
@@ -167,6 +181,13 @@ struct LibraryView: View {
                     onRemove: { rows in
                         collections.removeFromMyMusic(rows)
                     }
+                ),
+                playlistActions: PlaylistTrackMenuActions<Track>(
+                    addTargets: playlistTargets(excluding: nil),
+                    onAdd: { targetID, rows in
+                        playlists.addTracks(rows, to: targetID)
+                    },
+                    onRemoveFromCurrent: nil
                 )
             )
             .opacity((displayState.map { tracksVisible(with: $0, rowCount: sourceTracks.count) } ?? false) ? 1 : 0)
@@ -211,10 +232,79 @@ struct LibraryView: View {
                         // Also removes unavailable (membership-only) entries.
                         collections.removeFromMyMusic(refs: rows.map(\.ref))
                     }
+                ),
+                playlistActions: PlaylistTrackMenuActions<MyMusicRow>(
+                    addTargets: playlistTargets(excluding: nil),
+                    onAdd: { targetID, rows in
+                        playlists.addRefs(rows.map(\.ref), to: targetID)
+                    },
+                    onRemoveFromCurrent: nil
                 )
             )
             .id("myMusic") // stable table identity independent of sources
         }
+    }
+
+    /// Playlist content (Phase 4): the stored tracks in SAVED order, resolved
+    /// with the same Phase 3 logic as All My Music. Unavailable entries stay
+    /// visible with a safe fallback (never play, never auto-deleted).
+    @ViewBuilder
+    private func playlistTrackArea(playlistID: UUID) -> some View {
+        if let playlist = playlists.playlist(withID: playlistID) {
+            ZStack {
+                if playlist.trackRefs.isEmpty {
+                    ContentUnavailableView {
+                        Label("Empty Playlist", systemImage: "music.note.list")
+                    } description: {
+                        Text("This playlist has no tracks yet. Right-click one or more tracks anywhere in bentō and choose Add to Playlist › “\(playlist.name)”.")
+                    }
+                } else {
+                    TrackListView(
+                        rows: playlists.rows(for: playlistID, using: viewModel),
+                        onPlay: playPlaylistRow,
+                        playingTrackID: playback.currentTrack?.id,
+                        playbackState: playback.state,
+                        memberRefs: myMembershipSet,
+                        showsMembershipIndicator: false,
+                        collectionActions: TrackCollectionActions<MyMusicRow>(
+                            onAdd: nil,
+                            // MUST NOT exist here: removing a My Music
+                            // membership is not offered from within a
+                            // playlist view.
+                            onRemove: nil
+                        ),
+                        playlistActions: PlaylistTrackMenuActions<MyMusicRow>(
+                            addTargets: playlistTargets(excluding: playlistID),
+                            onAdd: { targetID, rows in
+                                playlists.addRefs(rows.map(\.ref), to: targetID)
+                            },
+                            onRemoveFromCurrent: { rows in
+                                // Affects ONLY this playlist; original audio
+                                // files and memberships stay untouched.
+                                playlists.removeRefs(rows.map(\.ref), from: playlistID)
+                            }
+                        )
+                    )
+                }
+            }
+            .id(playlistID) // fresh view identity per playlist keeps row state clean
+        } else {
+            // Defensive stale case: the selection points at a playlist that
+            // no longer exists (normal flow reroutes via onPlaylistDeleted).
+            ContentUnavailableView {
+                Label("Playlist", systemImage: "music.note.list")
+            } description: {
+                Text("This playlist no longer exists.")
+            }
+        }
+    }
+
+    /// All playlists offered in the track context menu's "Add to Playlist"
+    /// submenu, excluding the playlist currently being viewed (adding a
+    /// playlist's own entries to itself is never a useful action; the VM
+    /// would deduplicate anyway).
+    private func playlistTargets(excluding excludedID: UUID?) -> [PlaylistRecord] {
+        playlists.playlists.filter { $0.id != excludedID }
     }
 
     /// Starts playback with a snapshot of the SELECTED source's track list
@@ -236,6 +326,21 @@ struct LibraryView: View {
     private func playMyMusicRow(_ row: MyMusicRow) {
         guard row.isAvailableForDisplay, let track = row.track else { return }
         let playable = collections.myMusicRows(using: viewModel).compactMap(\.track)
+        guard let index = playable.firstIndex(where: { $0.id == track.id }) else { return }
+        playback.startPlayback(tracks: playable, startIndex: index)
+    }
+
+    /// Playback from a playlist (Phase 4): the queue snapshot contains ONLY
+    /// the available entries, in STORED playlist order, starting at the
+    /// clicked track with the correct (snapshot-wide) index. Unavailable
+    /// entries are excluded from the queue; the shared playback engine and
+    /// its auto-advancement are used unchanged.
+    private func playPlaylistRow(_ row: MyMusicRow) {
+        guard case .playlist(let playlistID) = navigation.selection,
+              row.isAvailableForDisplay,
+              let track = row.track
+        else { return }
+        let playable = playlists.rows(for: playlistID, using: viewModel).compactMap(\.track)
         guard let index = playable.firstIndex(where: { $0.id == track.id }) else { return }
         playback.startPlayback(tracks: playable, startIndex: index)
     }
@@ -320,7 +425,10 @@ struct LibraryView: View {
 
 /// Native table of the currently displayed rows (M5 Phase 2 table, generic in
 /// M5 Phase 3). Missing values show an em dash. Double-click on a row plays
-/// that row; secondary click offers My Music collection actions (Phase 3).
+/// that row; secondary click offers My Music collection actions (Phase 3) and
+/// playlist actions — an "Add to Playlist ›" submenu plus, inside a playlist,
+/// a "Remove from Playlist" action (Phase 4), all through the native
+/// `.contextMenu(forSelectionType:menu:)` modifier.
 ///
 /// Implementation notes:
 /// - The double-click path runs through the `TableViewInteractionBridge`
@@ -366,6 +474,31 @@ struct TrackListView<Row: TrackDisplayRow>: View {
     let showsMembershipIndicator: Bool
     /// Collection context-menu actions; nil closures omit the menu item.
     let collectionActions: TrackCollectionActions<Row>
+    /// Phase 4 playlist context-menu actions: the "Add to Playlist" submenu
+    /// (listing the given playlists) and — only inside a playlist view — the
+    /// "Remove from Playlist" action. Also consumed by the SAME native
+    /// `.contextMenu(forSelectionType:menu:)` modifier as the My Music items.
+    let playlistActions: PlaylistTrackMenuActions<Row>
+
+    init(
+        rows: [Row],
+        onPlay: @escaping (Row) -> Void,
+        playingTrackID: UUID?,
+        playbackState: PlaybackState,
+        memberRefs: Set<TrackRef>,
+        showsMembershipIndicator: Bool,
+        collectionActions: TrackCollectionActions<Row>,
+        playlistActions: PlaylistTrackMenuActions<Row>
+    ) {
+        self.rows = rows
+        self.onPlay = onPlay
+        self.playingTrackID = playingTrackID
+        self.playbackState = playbackState
+        self.memberRefs = memberRefs
+        self.showsMembershipIndicator = showsMembershipIndicator
+        self.collectionActions = collectionActions
+        self.playlistActions = playlistActions
+    }
 
     @StateObject private var selection = TableRowSelection()
 
@@ -428,33 +561,82 @@ struct TrackListView<Row: TrackDisplayRow>: View {
         }
     }
 
-    /// Collection actions for the selected row ids (menu targeting follows
-    /// the platform-delivered set — see the modifier note above).
+    /// Context menu actions for the selected row ids (menu targeting follows
+    /// the platform-delivered set — see the modifier note above). Two action
+    /// groups share ONE native menu builder:
+    /// 1. My Music membership (Phase 3, planner-driven, targeting rules
+    ///    unchanged),
+    /// 2. Playlist membership (Phase 4): "Add to Playlist ›" submenu and,
+    ///    inside a playlist view, "Remove from Playlist".
     @ViewBuilder
     private func collectionMenuItems(for selectedIDs: Set<UUID>) -> some View {
-        if collectionActions.hasAny {
-            let targets = rows.filter { selectedIDs.contains($0.id) }
-            let memberFlags = targets.map { row in
-                row.stableRef.map { memberRefs.contains($0) } ?? false
+        let targets = rows.filter { selectedIDs.contains($0.id) }
+        let memberFlags = targets.map { row in
+            row.stableRef.map { memberRefs.contains($0) } ?? false
+        }
+        let plan = MyMusicMenuPlanner.plan(
+            memberFlags: memberFlags,
+            allowsAdding: collectionActions.onAdd != nil,
+            allowsRemoving: collectionActions.onRemove != nil
+        )
+        let offersMyMusic = plan.offersAdd || plan.offersRemove
+        let offersPlaylist = offersPlaylistItems(for: targets)
+
+        if offersMyMusic {
+            myMusicMenuButtons(for: targets, plan: plan)
+        }
+        if offersMyMusic && offersPlaylist {
+            Divider()
+        }
+        if offersPlaylist {
+            playlistMenuButtons(for: targets)
+        }
+    }
+
+    /// Whether any playlist menu item is offered for the target rows. Empty
+    /// target sets (header / empty-area clicks) never produce items.
+    private func offersPlaylistItems(for targets: [Row]) -> Bool {
+        guard !targets.isEmpty else { return false }
+        let hasTargets = playlistActions.onAdd != nil && !playlistActions.addTargets.isEmpty
+        let hasRemove = playlistActions.onRemoveFromCurrent != nil
+        return hasTargets || hasRemove
+    }
+
+    /// My Music group (unchanged Phase 3 behavior).
+    @ViewBuilder
+    private func myMusicMenuButtons(for targets: [Row], plan: MyMusicMenuPlan) -> some View {
+        if plan.offersAdd {
+            Button("Add to My Music") {
+                collectionActions.onAdd?(targets)
             }
-            let plan = MyMusicMenuPlanner.plan(
-                memberFlags: memberFlags,
-                allowsAdding: collectionActions.onAdd != nil,
-                allowsRemoving: collectionActions.onRemove != nil
-            )
-            if plan.offersAdd {
-                Button("Add to My Music") {
-                    collectionActions.onAdd?(targets)
+        }
+        if plan.offersRemove {
+            Button("Remove from My Music") {
+                collectionActions.onRemove?(targets)
+            }
+        }
+    }
+
+    /// Playlist group (Phase 4). The submenu lists the playlists in stored
+    /// order; "Remove from Playlist" is only wired when the table currently
+    /// displays a playlist.
+    @ViewBuilder
+    private func playlistMenuButtons(for targets: [Row]) -> some View {
+        if playlistActions.onAdd != nil, !playlistActions.addTargets.isEmpty {
+            Menu {
+                ForEach(playlistActions.addTargets) { playlist in
+                    Button(playlist.name) {
+                        playlistActions.onAdd?(playlist.id, targets)
+                    }
                 }
+            } label: {
+                Text("Add to Playlist")
             }
-            if plan.offersRemove {
-                Button("Remove from My Music") {
-                    collectionActions.onRemove?(targets)
-                }
+        }
+        if let onRemove = playlistActions.onRemoveFromCurrent {
+            Button("Remove from Playlist", role: .destructive) {
+                onRemove(targets)
             }
-        } else {
-            // No collection actions in this context: no menu content.
-            EmptyView()
         }
     }
 
@@ -526,6 +708,24 @@ struct TrackCollectionActions<Row: TrackDisplayRow> {
     var onRemove: (([Row]) -> Void)?
 
     var hasAny: Bool { onAdd != nil || onRemove != nil }
+}
+
+// MARK: - Playlist context-menu actions (M5 Phase 4)
+
+/// Playlist action closures for the track table context menu, rendered by
+/// the SAME native modifier as the My Music items. The submenu lists the
+/// playlists in stored order; each entry receives the target rows in
+/// displayed-table order (the VM de-duplicates and appends at the end).
+struct PlaylistTrackMenuActions<Row: TrackDisplayRow> {
+    /// Playlists offered in the "Add to Playlist" submenu (stored order).
+    /// When viewing a playlist, the current playlist is excluded.
+    var addTargets: [PlaylistRecord]
+    /// Adds the given rows (in displayed-table order) to the target playlist.
+    /// Excludes the current playlist in playlist views.
+    var onAdd: ((UUID, [Row]) -> Void)?
+    /// Offered ONLY when the table displays a playlist: removes the target
+    /// rows from the currently viewed playlist (and only from it).
+    var onRemoveFromCurrent: (([Row]) -> Void)?
 }
 
 // MARK: - Bridge host view (shared)

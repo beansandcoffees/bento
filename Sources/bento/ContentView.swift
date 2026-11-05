@@ -18,6 +18,8 @@ struct ContentView: View {
     @StateObject private var navigation = LibraryNavigationModel()
     /// M5 Phase 3: the ONE owner of My Music membership operations.
     @StateObject private var collections: CollectionsViewModel
+    /// M5 Phase 4: the ONE owner of playlist management operations.
+    @StateObject private var playlists: PlaylistsViewModel
 
     /// Fixed sidebar width (M5 Phase 2 layout): compact, no draggable
     /// divider yet — 210 pt sits inside the 200–240 pt target range at every
@@ -28,6 +30,7 @@ struct ContentView: View {
         let store = try? BentoLibraryStore.defaultStore()
         _viewModel = StateObject(wrappedValue: MusicLibraryViewModel(store: store))
         _collections = StateObject(wrappedValue: CollectionsViewModel(store: store))
+        _playlists = StateObject(wrappedValue: PlaylistsViewModel(store: store))
     }
 
     var body: some View {
@@ -40,7 +43,11 @@ struct ContentView: View {
             } else {
                 VStack(spacing: 0) {
                     HStack(spacing: 0) {
-                        SidebarView(viewModel: viewModel, navigation: navigation)
+                        SidebarView(
+                            viewModel: viewModel,
+                            navigation: navigation,
+                            playlists: playlists
+                        )
                             .frame(width: Self.sidebarWidth)
 
                         Divider()
@@ -50,7 +57,8 @@ struct ContentView: View {
                             viewModel: viewModel,
                             playback: playback,
                             navigation: navigation,
-                            collections: collections
+                            collections: collections,
+                            playlists: playlists
                         )
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
@@ -77,6 +85,12 @@ struct ContentView: View {
             // Seeded start (restart): first registered source, else All My
             // Music. Sources are restored synchronously before this point.
             navigation.reconcile(with: viewModel.sources)
+            // M5 Phase 4: after a playlist deletion that is live for the
+            // session, a selected playlist view must not show stale tracks —
+            // fallback destination is "All My Music".
+            playlists.onPlaylistDeleted = { deletedID in
+                navigation.handlePlaylistDeletion(deletedID)
+            }
         }
         .onChange(of: viewModel.sources) { oldSources, newSources in
             // Source-set changes route the navigation: a newly added source

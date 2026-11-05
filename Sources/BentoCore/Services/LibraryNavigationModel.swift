@@ -10,9 +10,9 @@ import SwiftUI
 ///   is NOT implemented yet (later M5 phase), so the right side shows an
 ///   explicit empty state — scanned source tracks are deliberately NOT
 ///   treated as curated collection content.
-/// - `playlist(id)`: reserved for persisted playlist records. No playlist
-///   records exist yet and no CRUD is in scope for Phase 2; the right side
-///   shows an "unavailable yet" state until collection resolution lands.
+/// - `playlist(id)`: a persisted playlist record (M5 Phase 4). The right
+///   side shows the playlist's stored tracks in saved order; entries are
+///   resolved against the current scan state exactly like All My Music.
 public enum SidebarSelection: Hashable, Sendable {
     case source(UUID)
     case myMusic
@@ -130,5 +130,17 @@ public final class LibraryNavigationModel: ObservableObject {
             from: current,
             remainingSources: remainingSources
         )
+    }
+
+    /// Runs AFTER a playlist was deleted (M5 Phase 4). Only a selection that
+    /// pointed at the deleted playlist must move; any other destination
+    /// (source, All My Music, another playlist) stays untouched. The defined
+    /// fallback is "All My Music" so no stale tracks from the deleted
+    /// playlist remain visible (`PlaylistsViewModel.onPlaylistDeleted`
+    /// triggers this when the removal is live for the session).
+    public func handlePlaylistDeletion(_ deletedID: UUID) {
+        if selection == .playlist(deletedID) {
+            selection = .myMusic
+        }
     }
 }

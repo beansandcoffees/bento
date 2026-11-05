@@ -11,9 +11,13 @@ import BentoCore
 /// Section B — My Music: a single "All My Music" navigation item
 /// (M5 Phase 3: real curated collection content lives behind it).
 ///
-/// Section C — Playlists: header with an honest empty state. Creation,
-/// renaming and deletion are OUT OF SCOPE for Phase 2: there is NO add
-/// button, and no persisted playlist records exist yet to list.
+/// Section C — Playlists (M5 Phase 4): a functional "＋" control beside the
+/// section heading creates a playlist through a native alert text field
+/// (trimmed names; empty names are rejected). Every playlist is a selectable
+/// navigation item with a native context menu offering Rename… and Delete
+/// Playlist… (the latter confirmed by a dialog that explains exactly what is
+/// and is NOT affected). The stored playlists render in creation order and
+/// the section scrolls with the rest of the sidebar.
 ///
 /// IMPORTANT (double-click bridge contract): this sidebar deliberately uses
 /// plain SwiftUI primitives (ScrollView/VStack/Buttons) and NOT `List` —
@@ -22,12 +26,22 @@ import BentoCore
 /// for double-click-to-play. With ScrollView primitives the window contains
 /// exactly ONE `NSTableView`: the track table. This is the smallest robust
 /// guarantee that navigation clicks can never reach playback and vice versa.
+/// The playlist rows below follow the same rule (plain views + native
+/// `.contextMenu`, no `List` row).
 ///
 /// Source management logic is untouched — all actions delegate to the
 /// existing `MusicLibraryViewModel`.
 struct SidebarView: View {
     @ObservedObject var viewModel: MusicLibraryViewModel
     @ObservedObject var navigation: LibraryNavigationModel
+    /// M5 Phase 4: playlist records + all playlist CRUD operations.
+    @ObservedObject var playlists: PlaylistsViewModel
+
+    /// Naming dialog state (create OR rename; `@State` is unavailable in
+    /// this toolchain — see the notes on `LibraryNavigationModel`).
+    @StateObject private var naming = PlaylistNamingState()
+    /// Pending deletion shown in the confirmation dialog.
+    @StateObject private var deletion = PlaylistDeletionState()
 
     var body: some View {
         ScrollView(showsIndicators: true) {
@@ -39,6 +53,31 @@ struct SidebarView: View {
             .padding(.bottom, 10)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        // Native naming sheet-as-alert: small, macOS-idiomatic text input for
+        // creating and renaming playlists (Enter confirms, Esc cancels).
+        .alert(naming.dialogTitle, isPresented: $naming.isPresented) {
+            TextField("Playlist Name", text: $naming.name)
+                .accessibilityLabel("Playlist name")
+            Button("Cancel", role: .cancel) {}
+            Button(naming.confirmButtonLabel) { confirmNameEntry() }
+        } message: {
+            Text(naming.dialogMessage)
+        }
+        // Native delete confirmation (M5 Phase 4 wording contract: says
+        // exactly what is removed from bentō and what is NOT affected).
+        .confirmationDialog(
+            deletionDialog.title,
+            isPresented: Binding(
+                get: { deletion.pendingPlaylist != nil },
+                set: { if !$0 { deletion.pendingPlaylist = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            Button("Delete Playlist", role: .destructive) { confirmDeletion() }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text(deletionDialog.message)
+        }
     }
 
     // MARK: - Section A: Music Sources
@@ -98,17 +137,88 @@ struct SidebarView: View {
         .padding(.bottom, 8)
     }
 
-    // MARK: - Section C: Playlists
+    // MARK: - Section C: Playlists (M5 Phase 4)
 
     private var playlistsSection: some View {
         VStack(alignment: .leading, spacing: 4) {
-            sectionHeader(title: "Playlists", trailing: nil)
+            sectionHeader(
+                title: "Playlists",
+                trailing: AnyView(addPlaylistButton)
+            )
 
-            Text("No playlists yet.\nManagement arrives in a later phase.")
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 16)
+            VStack(alignment: .leading, spacing: 2) {
+                if playlists.playlistCount == 0 {
+                    Text("No playlists yet.\nClick ＋ to create one.")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 16)
+                }
+                ForEach(playlists.playlists) { playlist in
+                    SidebarNavItem(
+                        label: playlist.name,
+                        systemImage: "music.note.list",
+                        isSelected: navigation.selection == .playlist(playlist.id)
+                    ) {
+                        navigation.select(.playlist(playlist.id))
+                    }
+                    .contextMenu {
+                        Button("Rename…") { naming.beginRename(playlist) }
+                        Button("Delete Playlist…", role: .destructive) {
+                            deletion.pendingPlaylist = playlist
+                        }
+                    }
+                    .padding(.horizontal, 8)
+                }
+            }
         }
+        .padding(.bottom, 8)
+    }
+
+    private var addPlaylistButton: some View {
+        Button {
+            naming.beginCreate()
+        } label: {
+            Image(systemName: "plus.circle")
+        }
+        .buttonStyle(.borderless)
+        .help("New Playlist…")
+        .accessibilityLabel("New Playlist…")
+    }
+
+    // MARK: - Playlist naming / deletion plumbing
+
+    private func confirmNameEntry() {
+        if let targetID = naming.targetPlaylistID {
+            // Rename: empty/whitespace-only input is rejected by the VM
+            // (`.invalidName` — the record keeps its current name). The view
+            // selection must not change on a successful rename.
+            _ = playlists.renamePlaylist(id: targetID, to: naming.name)
+        } else {
+            // Create: an empty name deliberately creates nothing; persistence
+            // failures surface via the warning banner in the content area.
+            // On an applied creation the new playlist is selected immediately
+            // so its empty content shows up on the right side (product rule).
+            let result = playlists.createPlaylist(named: naming.name)
+            if let newPlaylistID = result.playlistID {
+                navigation.select(.playlist(newPlaylistID))
+            }
+        }
+    }
+
+    private func confirmDeletion() {
+        guard let playlist = deletion.pendingPlaylist else { return }
+        // Deletes ONLY bentō's stored reference list; audio files, My Music
+        // and other playlists are never touched. Sidebar rerouting runs
+        // through `PlaylistsViewModel.onPlaylistDeleted`.
+        _ = playlists.deletePlaylist(id: playlist.id)
+    }
+
+    private var deletionDialog: (title: String, message: String) {
+        let name = deletion.pendingPlaylist?.name ?? ""
+        return (
+            title: "Delete “\(name)”?",
+            message: "The playlist will be removed from bentō. The original audio files will NOT be deleted, and My Music and other playlists are not affected."
+        )
     }
 
     private func sectionHeader(title: String, trailing: AnyView?) -> some View {
@@ -252,4 +362,54 @@ private struct SidebarNavItem: View {
         .accessibilityAddTraits(.isButton)
         .accessibilityLabel(label)
     }
+}
+
+// MARK: - Playlist naming state (M5 Phase 4)
+
+/// Drives the native naming alert (create + rename flow). `@State` cannot be
+/// used in this toolchain (missing SwiftUIMacros plugin — see the notes on
+/// `LibraryNavigationModel`), so the dialog state lives in a small
+/// `@StateObject` store beside the sidebar.
+@MainActor
+private final class PlaylistNamingState: ObservableObject {
+    @Published var isPresented = false
+
+    /// The current text field content; prefilled with the sensible default
+    /// ("New Playlist") for creation and with the CURRENT name for rename.
+    @Published var name = ""
+
+    /// nil ⇒ create flow; non-nil ⇒ rename that playlist (UUID preserved).
+    @Published var targetPlaylistID: UUID?
+
+    /// Dynamic dialog title depending on the flow.
+    var dialogTitle: String { targetPlaylistID == nil ? "New Playlist" : "Rename Playlist" }
+
+    /// Dynamic confirm button label depending on the flow.
+    var confirmButtonLabel: String { targetPlaylistID == nil ? "Create" : "Save" }
+
+    var dialogMessage: String {
+        "Playlists store references to your music; the audio files themselves are never touched."
+    }
+
+    func beginCreate() {
+        targetPlaylistID = nil
+        name = PlaylistsViewModel.defaultNewPlaylistName
+        isPresented = true
+    }
+
+    func beginRename(_ playlist: PlaylistRecord) {
+        targetPlaylistID = playlist.id
+        name = playlist.name          // show the CURRENT name when editing
+        isPresented = true
+    }
+}
+
+// MARK: - Playlist deletion state (M5 Phase 4)
+
+/// Holds the playlist awaiting its confirmation dialog. Deleting ALWAYS goes
+/// through this dialog — the destructive action never fires directly from
+/// the context menu.
+@MainActor
+private final class PlaylistDeletionState: ObservableObject {
+    @Published var pendingPlaylist: PlaylistRecord?
 }
