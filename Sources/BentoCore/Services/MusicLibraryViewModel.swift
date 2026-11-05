@@ -73,6 +73,14 @@ public final class MusicLibraryViewModel: ObservableObject {
 
     public var totalTrackCount: Int { allTracks.count }
 
+    /// Tracks of ONE source (stable, name-sorted) — the sidebar-filtered
+    /// display list and the snapshot the playback queue is built from when a
+    /// source is selected (M5 Phase 2). Playback must never mix sources into
+    /// one queue, so callers snapshot THIS list, not `allTracks`.
+    public func sourceTracks(for sourceID: UUID) -> [Track] {
+        tracks[sourceID] ?? []
+    }
+
     // MARK: - User actions
 
     /// Picker entry point (button). Does nothing when the user cancels.

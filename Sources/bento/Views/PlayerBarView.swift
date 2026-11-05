@@ -1,32 +1,44 @@
 import SwiftUI
 import BentoCore
 
-/// Left-column Now Playing section (M4) — the ONE player interface of the
-/// app. The former bottom `PlayerBarView` was retired as a visible component
-/// and its control logic relocated here (transport, scrubbing, volume).
+/// Compact, full-width player bar (M5 Phase 2) — the ONE player interface
+/// of the app, spanning the bottom of the main window. It replaces the M4
+/// left-column `NowPlayingView` as a visible component (which was deleted);
+/// its control logic is carried over unchanged.
 ///
-/// - Operates on the shared `PlaybackViewModel`: single playback state, no
-///   second engine, no second queue.
+/// Layout:
+///   [Artwork] [Title / Artist] [Prev / Play-Pause / Next]
+///   [Elapsed] [Seek] [Duration] [Volume]
+///
+/// - Operates on the shared `PlaybackViewModel`: single playback state, one
+///   audio engine, no second queue.
 /// - Preserves the M3 keyboard shortcuts: Space toggles play/pause,
-///   ⌘←/⌘→ select previous/next.
+///   ⌘←/⌘→ select previous/next (view-attached shortcuts, no event monitors).
 /// - Scrubbing keeps the slider at the user's dragged position until the
 ///   drag ends; the actual seek is issued exactly once when the drag
-///   finishes (relocated 1:1 from the player bar).
-/// - Loading shows a spinner; failures show a warning icon plus a message.
+///   finishes (`ScrubState`, relocated 1:1 from the former player bar).
+/// - Loading shows a spinner; failures show a warning icon plus the message
+///   in the secondary line (tooltips carry the full text).
 /// - Artwork loads on demand for the current track only (via
 ///   `NowPlayingArtworkStore`); a generic placeholder covers the empty and
-///   no-artwork cases.
+///   no-artwork cases. The no-track-selected state degrades to a
+///   "Nothing Playing" hint with the transport rules applied.
+/// - Fixed, compact height for a stable layout at every supported window
+///   size (860 × 480 minimum); the seek slider expands with the available
+///   horizontal space.
 ///
 /// Note: `@StateObject`-backed stores are used instead of `@State` because
 /// the installed Command Line Tools lack the `SwiftUIMacros` plugin that
 /// `@State` requires in the macOS 27 SDK.
-struct NowPlayingView: View {
+struct PlayerBarView: View {
     @ObservedObject var viewModel: PlaybackViewModel
     @StateObject private var artworkStore: NowPlayingArtworkStore
     @StateObject private var scrub = ScrubState()
 
-    /// Compact, fixed artwork size; must never dominate the window (M4).
-    private let artworkSide: CGFloat = 132
+    /// Compact embedded artwork (M5 Phase 2 spec: ≈40–48 pt).
+    private let artworkSide: CGFloat = 44
+    /// Stable bar height — must not change with track text lengths.
+    private static let barHeight: CGFloat = 58
 
     init(viewModel: PlaybackViewModel) {
         self.viewModel = viewModel
@@ -34,41 +46,20 @@ struct NowPlayingView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            header
+        HStack(spacing: 12) {
             artworkView
             metadata
-            Divider()
             transportControls
-            timeText
-            seekSlider
+            seekCluster
             volumeControls
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
+        .padding(.horizontal, 14)
+        .frame(height: Self.barHeight)
         .onAppear {
             artworkStore.update(forTrack: viewModel.currentTrack)
         }
         .onChange(of: viewModel.currentTrack) { _, track in
             artworkStore.update(forTrack: track)
-        }
-    }
-
-    // MARK: - Header / status
-
-    private var header: some View {
-        HStack(spacing: 6) {
-            Text("Now Playing")
-                .font(.headline)
-            if isFailed {
-                Image(systemName: "exclamationmark.triangle")
-                    .foregroundStyle(.secondary)
-                    .help(failureMessage ?? "")
-            } else if viewModel.state == .loading {
-                ProgressView()
-                    .controlSize(.small)
-            }
-            Spacer(minLength: 0)
         }
     }
 
@@ -84,18 +75,19 @@ struct NowPlayingView: View {
                     .aspectRatio(contentMode: .fill)
             } else {
                 Image(systemName: "music.note")
-                    .font(.system(size: 34))
+                    .font(.system(size: 16))
                     .foregroundStyle(.secondary)
             }
             if artworkStore.isLoading && artworkStore.artwork == nil {
                 ProgressView()
+                    .controlSize(.mini)
             }
         }
         .frame(width: artworkSide, height: artworkSide)
-        .clipShape(RoundedRectangle(cornerRadius: 6))
+        .clipShape(RoundedRectangle(cornerRadius: 5))
     }
 
-    // MARK: - Metadata
+    // MARK: - Metadata (title / artist, plus loading & failure feedback)
 
     private var isFailed: Bool {
         if case .failed = viewModel.state { return true }
@@ -108,44 +100,59 @@ struct NowPlayingView: View {
     }
 
     private var metadata: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            if let track = viewModel.currentTrack {
-                Text(track.displayTitle)
-                    .font(.title3.weight(.medium))
-                    .lineLimit(2)
-                    .help(track.displayTitle)
-                if let artist = track.artist {
-                    Text(artist)
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 1) {
+            HStack(spacing: 5) {
+                if let track = viewModel.currentTrack {
+                    Text(track.displayTitle)
+                        .font(.subheadline.weight(.medium))
                         .lineLimit(1)
-                        .help(artist)
+                        .help(track.displayTitle)
+                } else {
+                    Text("Nothing Playing")
+                        .font(.subheadline.weight(.medium))
                 }
-                if let album = track.album {
-                    Text(album)
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .help(album)
+                if case .loading = viewModel.state {
+                    ProgressView()
+                        .controlSize(.mini)
+                        .fixedSize()
                 }
-            } else {
-                // Initial empty state: no track has been played yet.
-                Text("Nothing Playing")
-                    .font(.title3.weight(.medium))
-                Text("Double-click a track to play.")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
             }
-            if case .failed(let message) = viewModel.state {
-                Text(message)
-                    .font(.caption)
+            secondaryLine
+        }
+        .frame(maxWidth: 260, alignment: .leading)
+    }
+
+    /// Secondary line: artist name, or the failure message/notification.
+    @ViewBuilder
+    private var secondaryLine: some View {
+        if isFailed {
+            HStack(spacing: 4) {
+                Image(systemName: "exclamationmark.triangle")
+                    .imageScale(.small)
+                    .foregroundStyle(.orange)
+                    .help(failureMessage ?? "Playback failed")
+                Text(failureMessage ?? "Playback failed")
+                    .font(.caption2)
                     .foregroundStyle(.secondary)
-                    .lineLimit(2)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .help(failureMessage ?? "")
             }
+        } else if let artist = viewModel.currentTrack?.artist {
+            Text(artist)
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .help(artist)
+        } else if viewModel.currentTrack == nil {
+            Text("Double-click a track to play.")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
         }
     }
 
-    // MARK: - Transport controls (relocated from PlayerBarView)
+    // MARK: - Transport controls
 
     private var canNavigate: Bool { viewModel.currentTrack != nil }
 
@@ -163,8 +170,11 @@ struct NowPlayingView: View {
         }
     }
 
+    /// Horizontal layout preference: metadata keeps a good share while the
+    /// seek slider still expands; transport controls stay always reachable
+    /// at the 860 pt minimum window width.
     private var transportControls: some View {
-        HStack(spacing: 14) {
+        HStack(spacing: 12) {
             Button {
                 viewModel.skipToPrevious()
             } label: {
@@ -177,7 +187,7 @@ struct NowPlayingView: View {
             Button {
                 viewModel.togglePlayPause()
             } label: {
-                Image(systemName: volumePlayIcon)
+                Image(systemName: playIcon)
                     .font(.system(size: 18))
             }
             .disabled(!canTogglePlay)
@@ -193,10 +203,10 @@ struct NowPlayingView: View {
             .keyboardShortcut(.rightArrow, modifiers: .command)
             .accessibilityLabel("Next track")
         }
-        .frame(maxWidth: .infinity)
+        .layoutPriority(2)
     }
 
-    private var volumePlayIcon: String {
+    private var playIcon: String {
         viewModel.state == .playing ? "pause.fill" : "play.fill"
     }
 
@@ -204,13 +214,14 @@ struct NowPlayingView: View {
         viewModel.state == .playing ? "Pause" : "Play"
     }
 
-    // MARK: - Time + seek slider (relocated from PlayerBarView)
+    // MARK: - Time + seek slider
 
     private var timeText: some View {
-        Text("\(viewModel.elapsedText) / \(viewModel.durationText)")
+        Text(viewModel.elapsedText)
             .font(.caption)
             .monospacedDigit()
             .foregroundStyle(.secondary)
+            .layoutPriority(1)
     }
 
     private var canSeek: Bool {
@@ -235,25 +246,36 @@ struct NowPlayingView: View {
         )
     }
 
-    private var seekSlider: some View {
-        Slider(
-            value: seekSliderBinding,
-            in: 0 ... seekSpan,
-            onEditingChanged: { editing in
-                if editing {
-                    scrub.isActive = true
-                } else {
-                    viewModel.seek(to: scrub.position)
-                    scrub.isActive = false
+    /// It expands naturally with the available horizontal space.
+    private var seekCluster: some View {
+        HStack(spacing: 6) {
+            timeText
+            Slider(
+                value: seekSliderBinding,
+                in: 0 ... seekSpan,
+                onEditingChanged: { editing in
+                    if editing {
+                        scrub.isActive = true
+                    } else {
+                        viewModel.seek(to: scrub.position)
+                        scrub.isActive = false
+                    }
                 }
-            }
-        )
-        .disabled(!canSeek)
-        .accessibilityLabel("Playback position")
-        .accessibilityValue("\(viewModel.elapsedText) of \(viewModel.durationText)")
+            )
+            .disabled(!canSeek)
+            .layoutPriority(0)
+            .accessibilityLabel("Playback position")
+            .accessibilityValue("\(viewModel.elapsedText) of \(viewModel.durationText)")
+            Text(viewModel.durationText)
+                .font(.caption)
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
+                .layoutPriority(1)
+        }
+        .frame(minWidth: 180)
     }
 
-    // MARK: - Volume (relocated from PlayerBarView)
+    // MARK: - Volume
 
     private var volumeControls: some View {
         HStack(spacing: 6) {
@@ -267,15 +289,16 @@ struct NowPlayingView: View {
                 ),
                 in: 0 ... 1
             )
+            .frame(width: 72)
             .accessibilityLabel("Volume")
         }
+        .fixedSize()
     }
 }
 
 /// Interaction state of the seek slider (drag position), wrapped in a tiny
 /// observable object so it does not fight the periodic playback updates.
-/// Relocated from PlayerBarView (M4); replaces `@State`, which cannot
-/// compile with the current toolchain.
+/// Carried over unchanged from the M4 Now Playing implementation.
 @MainActor
 final class ScrubState: ObservableObject {
     @Published var isActive = false
