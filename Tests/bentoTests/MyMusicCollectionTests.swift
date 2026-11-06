@@ -489,33 +489,32 @@ struct MyMusicCollectionTests {
         #expect(row.sourceName == "Music")
     }
 
-    @Test("An explicitly removed (retired) source resolves as sourceRemoved; membership persists")
-    func removedSourceKeepsMembership() async throws {
-        let fixture = try await makeLibrary(
-            ["A Song.wav"], label: "mm-removed-source", persistent: true
+    @Test("A legacy reference to a retired source resolves as sourceRemoved (M6.4: full-flow removal deletes membership)")
+    func legacyRetiredSourceResolvesAsRemoved() throws {
+        // Since M6.4 the explicit removal cascade deletes memberships in the
+        // same mutation, so normal documents carry no refs pointing at a
+        // retired source anymore. The resolution stays important for LEGACY
+        // / detached states (older documents, session states from before the
+        // cascade) — pinned here at the pure resolver level.
+        let retired = SourceRecord(url: URL(fileURLWithPath: "/Volumes/nas/Music"))
+        let ref = try #require(TrackRef(
+            sourceID: retired.id, relativePath: "Song.mp3"
+        ))
+
+        let rows = MyMusicResolver.resolve(
+            refs: [ref],
+            tracksBySource: [:],
+            registeredSources: [],
+            retiredSources: [retired],
+            scanStates: [:]
         )
-        defer {
-            try? FileManager.default.removeItem(at: fixture.root)
-            try? FileManager.default.removeItem(at: fixture.storeDirectory ?? fixture.root)
-        }
 
-        let a = try #require(fixture.track(named: "A Song.wav"))
-        let ref = try #require(a.stableRef)
-        fixture.collections.addToMyMusic([a])
-
-        // Explicit source removal must NOT touch the collection membership.
-        fixture.viewModel.removeSource(id: fixture.sourceID)
-        #expect(fixture.collections.myMusicRefs == [ref],
-                "membership untouched by source removal")
-
-        // The rows now resolve as sourceRemoved and stay visible.
-        let rows = fixture.collections.myMusicRows(using: fixture.viewModel)
-        #expect(rows.count == 1)
         let row = try #require(rows.first)
         #expect(row.resolution == .sourceRemoved)
         #expect(!row.isAvailableForDisplay)
-        #expect(fixture.viewModel.retiredSourceRecords.count == 1,
-                "the source record is retired (identity kept for resolution)")
+        #expect(row.sourceName == "Music",
+                "the retired record supplies a usable display name")
+        #expect(row.availabilityDescription?.contains("removed from bentō") == true)
     }
 
     @Test("A reference to a totally unknown source resolves defensively as unknownSource")

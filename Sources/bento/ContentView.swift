@@ -36,40 +36,37 @@ struct ContentView: View {
         VStack(spacing: 0) {
             startupPersistenceBanner
 
-            // D5: with no sources there is no active playback possible, so
-            // the plain empty state is shown without sidebar and player bar.
-            // (M5 Phase 2 keeps this initial full-window empty state.)
-            if library.sources.isEmpty {
-                EmptyStateView(onChooseFolder: { library.addSource() })
-            } else {
-                VStack(spacing: 0) {
-                    HStack(spacing: 0) {
-                        SidebarView(
-                            viewModel: library,
-                            navigation: app.navigation,
-                            playlists: app.playlists
-                        )
-                            .frame(width: Self.sidebarWidth)
+            // M6.4 correction: zero sources no longer replace the whole
+            // interface with a full-window empty state. The normal window
+            // layout stays: the sidebar keeps "All My Music", every playlist
+            // and the ＋ Add Music Folder control reachable, and the content
+            // area surfaces the small empty-state message of the current
+            // destination instead.
+            HStack(spacing: 0) {
+                SidebarView(
+                    viewModel: library,
+                    navigation: app.navigation,
+                    playlists: app.playlists
+                )
+                    .frame(width: Self.sidebarWidth)
 
-                        Divider()
+                Divider()
 
-                        // Right content area: the track table (primary).
-                        LibraryView(
-                            viewModel: library,
-                            playback: app.playback,
-                            navigation: app.navigation,
-                            collections: app.collections,
-                            playlists: app.playlists
-                        )
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    }
-
-                    Divider()
-
-                    // Compact full-width player bar — the ONLY player UI.
-                    PlayerBarView(viewModel: app.playback)
-                }
+                // Right content area: the track table (primary).
+                LibraryView(
+                    viewModel: library,
+                    playback: app.playback,
+                    navigation: app.navigation,
+                    collections: app.collections,
+                    playlists: app.playlists
+                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
+
+            Divider()
+
+            // Compact full-width player bar — the ONLY player UI.
+            PlayerBarView(viewModel: app.playback)
         }
         .frame(minWidth: 860, minHeight: 480)
         .onAppear {

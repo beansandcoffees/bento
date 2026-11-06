@@ -22,11 +22,11 @@ public struct SourceRecord: Identifiable, Hashable, Codable, Sendable {
     }
 }
 
-/// Persistenzmodell für eine zukünftige Playlist (M5 Phase 1: Schema-Anker,
-/// noch keine Verwaltungslogik oder UI — das Feld bleibt in Phase 1 leer).
+/// Persistenzmodell für eine Playlist (M5 Phase 1 als Schema-Anker, real
+/// verwaltet seit M5 Phase 4).
 ///
-/// `trackRefs` erhält bewusst die Einfügereihenfolge; spätere Phasen bauen
-/// die Playlist-Ordnung direkt auf diesem Array auf.
+/// `trackRefs` erhält bewusst die Einfügereihenfolge; die Playlist-Ordnung
+/// baut direkt auf diesem Array auf.
 public struct PlaylistRecord: Identifiable, Hashable, Codable, Sendable {
     public let id: UUID
     public var name: String
@@ -54,12 +54,15 @@ public struct PlaylistRecord: Identifiable, Hashable, Codable, Sendable {
 ///   Pre-Migration-Snapshot von `BentoLibraryStore`.
 /// - Ein Dokument mit höherer Version wird NICHT überschrieben (künftige
 ///   App-Versionen migrieren); die Datei bleibt unverändert auf Disk.
-/// - `retiredSources` ist die kleinste saubere Darstellung für zukünftige
-///   Orphan-Auflösung: nach explizitem Entfernen einer Quelle bleibt ihre
-///   Identität + Wurzel-URL hier erhalten. Wird derselbe Ordner später wieder
-///   hinzugefügt, kehrt der Datensatz mit UNVERÄNDERTER Quell-ID zurück —
-///   dadurch brechen spätere My-Music-/Playlist-Referenzen bei einem
-///   Entfernen-Wiederhinzufügen-Zyklus nicht.
+/// - `retiredSources` ist die kleinste saubere Darstellung der Quellen-Identität:
+///   nach explizitem Entfernen einer Quelle bleibt ihre Identität + Wurzel-URL
+///   hier erhalten. Seit M6.4 löscht die bestätigte Entfernung ALLE My-Music-
+///   Referenzen und Playlist-Einträge der Quelle innerhalb derselben Mutation —
+///   normale Dokumente enthalten danach keine Referenzen auf eine entfernte
+///   Quelle mehr. Der retired-Eintrag bewahrt primär die Quelle-ID: Wird der
+///   Ordner später wieder hinzugefügt, kehrt der Datensatz mit UNVERÄNDERTER
+///   ID zurück; ältere/detached Bestände, die noch Referenzen tragen, lösen
+///   weiterhin über den retired-Eintrag auf (`.sourceRemoved`).
 public struct LibraryDocument: Codable, Equatable, Sendable {
     public static let currentSchemaVersion = 2
 

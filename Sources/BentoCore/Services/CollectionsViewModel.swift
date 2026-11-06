@@ -151,6 +151,74 @@ public final class CollectionsViewModel: ObservableObject {
         perform(.remove(refs))
     }
 
+    // MARK: - M6.4: explicit source-removal cascade sync
+
+    /// Synchronizes the membership layer with an EXPLICIT, confirmed source
+    /// removal whose document mutation was performed by the source layer
+    /// (`MusicLibraryViewModel.removeSource` — single-writer contract). The
+    /// removal mutation already deleted every My Music ref and playlist
+    /// entry of that source ON DISK's working copy; this method:
+    ///
+    /// - Store mode, successful save: refreshes the membership and playlist
+    ///   observers so every view re-renders the authoritative state, clears
+    ///   stale persistence warnings, and reports success.
+    /// - Store mode, save failure: the store's working copy already carries
+    ///   the removal (visible in this session); observers refresh and the
+    ///   message says honestly that the change was NOT saved to disk.
+    /// - Store mode, read-only safe mode: the store applied NOTHING (no
+    ///   session removal of membership possible — the removal path reported
+    ///   `.skippedReadOnly`); the existing warning is surfaced, no observer
+    ///   churn.
+    /// - Session-only mode (`persistedOutcome == nil`): the membership AND
+    ///   the session playlists are actually cleaned in memory.
+    ///
+    /// Returns whether membership actually changed (never claims a saved
+    /// change unless one really happened).
+    @discardableResult
+    public func applySourceRemovalCascade(
+        of removedSourceID: UUID,
+        persistedOutcome: BentoLibraryStore.SaveResult?
+    ) -> Bool {
+        guard let store else {
+            // Session-only mode: clean the in-memory membership and the
+            // session playlists of that source (nothing to persist).
+            let before = sessionMembership.count
+            sessionMembership.removeAll { $0.sourceID == removedSourceID }
+            let changed = sessionMembership.count != before
+            if changed { membershipVersion += 1 }
+            playlists?.removeSessionReferences(fromSource: removedSourceID)
+            return changed
+        }
+
+        switch persistedOutcome {
+        case .saved, .savedWithoutBackup:
+            membershipVersion += 1
+            persistenceFailureMessage = nil
+            playlists?.noteExternalPlaylistMembershipChange()
+            return true
+
+        case .skippedReadOnly:
+            // Store contract: nothing applied in memory, nothing on disk.
+            persistenceFailureMessage = Self.readOnlyFailureMessage
+            return false
+
+        case .failed(let reason):
+            // The store's working copy already carries the whole cascade,
+            // so the session state is live — but we say honestly that it
+            // was not saved to disk and may come back after a restart.
+            membershipVersion += 1
+            playlists?.noteExternalPlaylistMembershipChange()
+            persistenceFailureMessage =
+                "Your collection changed, but saving failed (\(reason)). The change may be lost when bentō quits."
+            return true
+
+        case nil:
+            // Defensive: a store-mode removal always hands an outcome over;
+            // nothing to claim or refresh here.
+            return false
+        }
+    }
+
     // MARK: - M6.2: confirmed cascading removal
 
     /// M6.2 confirmed removal: takes references out of My Music AND out of

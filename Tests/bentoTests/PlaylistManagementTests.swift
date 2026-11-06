@@ -695,33 +695,44 @@ struct PlaylistManagementTests {
         #expect(rows.first?.isAvailableForDisplay == true)
     }
 
-    @Test("Removed source: retired record keeps identity; re-adding the SAME folder restores it")
-    func removedSourceKeepsRefUntilReadd() async throws {
+    @Test("Re-adding a removed source restores identity but NEVER memberships (M6.4 cascade)")
+    func removedSourceReaddDoesNotResurrectMemberships() async throws {
         let fixture = try await makeLibrary(["A Song.wav"], label: "pl-removed")
         defer { cleanup(fixture) }
 
         let id = try #require(fixture.playlists.createPlaylist(named: "Mix").playlistID)
         _ = fixture.playlists.addTracks([try fixture.track(named: "A Song.wav")], to: id)
-        let offline = try #require(
-            fixture.playlists.rows(for: id, using: fixture.viewModel).first
+        let offlineRef = try #require(
+            fixture.playlists.rows(for: id, using: fixture.viewModel).first?.ref
         )
-        #expect(offline.resolution == .available)
 
-        // Explicit removal retires the source (Phase 1 contract).
+        // Confirmed removal (M6.4): ONE atomic mutation unregisters the
+        // source (retired record kept) AND removes the playlist entry AND
+        // the My Music membership.
         fixture.viewModel.removeSource(id: fixture.sourceID)
-        let removedRows = fixture.playlists.rows(for: id, using: fixture.viewModel)
-        #expect(removedRows.first?.resolution == .sourceRemoved)
-        #expect(removedRows.first?.sourceName != nil)   // retired record supplies a name
-        #expect(fixture.playlists.trackRefs(of: id).count == 1)  // NOT silently deleted
+        #expect(fixture.playlists.playlistCount == 1,
+                "the playlist record itself survives (possibly empty)")
+        #expect(fixture.playlists.trackRefs(of: id).isEmpty,
+                "the source's playlist entries were removed by the cascade")
+        #expect(fixture.collections.myMusicRefs.isEmpty,
+                "the source's My Music membership was removed by the cascade")
+        #expect(fixture.viewModel.sources.isEmpty)
+        #expect(fixture.viewModel.retiredSourceRecords.count == 1)
 
-        // Re-adding the same folder reuses the stable source identity.
+        // Re-adding the same folder reuses the stable source identity —
+        // and must NEVER resurrect the intentionally deleted memberships.
         await fixture.viewModel.addSource(at: fixture.root)
         try await waitScanCompleted(of: fixture.viewModel, sourceID: fixture.sourceID)
 
-        let restoredRows = fixture.playlists.rows(for: id, using: fixture.viewModel)
-        #expect(restoredRows.first?.resolution == .available)
-        #expect(restoredRows.first?.ref == offline.ref)
-        #expect(fixture.viewModel.sources.first?.id == fixture.sourceID)
+        #expect(fixture.viewModel.sources.first?.id == fixture.sourceID,
+                "re-add restores the original persistent ID")
+        #expect(!fixture.viewModel.sourceTracks(for: fixture.sourceID).isEmpty,
+                "the source's files are discoverable and browsable again")
+        #expect(fixture.playlists.trackRefs(of: id).isEmpty,
+                "no automatic playlist repopulation")
+        #expect(fixture.collections.myMusicRefs.isEmpty,
+                "no automatic My Music repopulation")
+        #expect(fixture.playlists.rows(for: id, using: fixture.viewModel).isEmpty)
     }
 
     // MARK: - E. Playback

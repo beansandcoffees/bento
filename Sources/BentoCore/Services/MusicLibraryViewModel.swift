@@ -176,26 +176,53 @@ public final class MusicLibraryViewModel: ObservableObject {
         scanTasks[sourceID]?.cancel()
     }
 
-    /// Removes the source reference from bentō. NEVER touches files on disk.
+    /// Removes the source from bentō — the EXPLICIT, user-confirmed removal
+    /// path (M6.4). NEVER touches files on disk.
     ///
-    /// Product semantics (M5 Phase 1): explicit removal removes the source
-    /// from the ACTIVE registered list and from the running scan
-    /// configuration, but retires its `SourceRecord` in the persistence
-    /// document (identity + root URL) instead of deleting it — future
-    /// collection references to that source must stay valid, and re-adding
-    /// the same folder restores the original source ID. Temporary
-    /// unavailability (drive offline) never reaches this path.
+    /// Product semantics (M5 Phase 1, extended by M6.4): explicit removal
+    /// 1. unregisters the source from the active list and its scan
+    ///    configuration,
+    /// 2. retires its `SourceRecord` in the SAME store mutation (identity +
+    ///    root URL kept: legacy detached references stay resolvable and the
+    ///    persistent ID can be restored deterministically on re-add),
+    /// 3. removes EVERY My Music membership and playlist entry of that
+    ///    source in THAT SAME mutation — after the confirmed removal no
+    ///    reference pointing at this sourceID survives, so re-adding the
+    ///    folder later can never resurrect intentionally deleted memberships
+    ///    (adding tracks is always an explicit user action).
+    /// Temporary unavailability (drive offline, failed scan) never reaches
+    /// this path and never cascades anything.
+    ///
+    /// The membership-layer synchronization (collection observers, honest
+    /// persistence reporting, session-only membership and session playlists)
+    /// runs through `onSourceRemovalCascade`; the ONE store mutation is owned
+    /// HERE (single-writer contract). Read-only mode applies nothing in the
+    /// store; a save failure keeps the applied in-memory state visible and
+    /// says it was not saved.
+    public var onSourceRemovalCascade: (@MainActor (UUID, BentoLibraryStore.SaveResult?) -> Void)?
+
     public func removeSource(id: UUID) {
         scanTasks[id]?.cancel()
         scanTasks[id] = nil
         sources.removeAll { $0.id == id }
         tracks[id] = nil
         scanStates[id] = nil
-        store?.mutate { document in
+
+        // M6.4: THE one atomic mutation — unregister + retire + membership
+        // cascade go together, so no persisted state can ever show a removed
+        // source whose memberships still exist.
+        let outcome: BentoLibraryStore.SaveResult? = store?.mutate { document in
             if let index = document.sources.firstIndex(where: { $0.id == id }) {
                 document.retiredSources.append(document.sources.remove(at: index))
             }
+            document.myMusic.removeAll { $0.sourceID == id }
+            for index in document.playlists.indices {
+                document.playlists[index].trackRefs.removeAll { $0.sourceID == id }
+            }
         }
+        // Membership layers first, then playback/navigation (unchanged D1
+        // semantics): both read through to the authoritative state.
+        onSourceRemovalCascade?(id, outcome)
         onSourceRemoved?(id)
     }
 
@@ -281,7 +308,12 @@ public final class MusicLibraryViewModel: ObservableObject {
                 }
             }
         } catch is CancellationError {
-            scanStates[sourceID] = .cancelled(tracks: totalTrackCount)
+            // Source-scoped count: the tracks currently visible for THIS
+            // source (discovery cancellations can only report 0 — startScan
+            // cleared the list and nothing was published yet). Using the
+            // library-wide total here would leak OTHER sources' counts into
+            // this source's per-source scan state.
+            scanStates[sourceID] = .cancelled(tracks: tracks[sourceID]?.count ?? 0)
             return
         } catch let error as ScannerError {
             scanStates[sourceID] = .failed(message: error.localizedDescription)

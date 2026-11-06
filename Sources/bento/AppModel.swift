@@ -87,6 +87,18 @@ final class AppModel: ObservableObject {
             self.navigation.handleSourceRemoval(sourceID, remainingSources: remaining)
         }
 
+        // M6.4: the explicit (confirmed) source removal carries its whole
+        // membership cascade INSIDE the removal mutation (single writer:
+        // `MusicLibraryViewModel`); this hook synchronizes the membership
+        // layers afterwards (collection observers, honest persistence
+        // reporting, session-only cleanup). Weak reference — no cycle.
+        library.onSourceRemovalCascade = { [weak self] sourceID, outcome in
+            guard let self else { return }
+            self.collections.applySourceRemovalCascade(
+                of: sourceID, persistedOutcome: outcome
+            )
+        }
+
         // Phase 4 deletion routing: a selected playlist view must not show
         // stale tracks after the playlist is deleted.
         playlists.onPlaylistDeleted = { [weak self] deletedID in

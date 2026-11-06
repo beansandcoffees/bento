@@ -38,6 +38,10 @@ import BentoCore
 /// navigation selection are never touched, so a selected source keeps its
 /// content even while its row is hidden. All My Music and the Playlists
 /// section stay visible at all times.
+///
+/// M6.4: "Remove Source" always asks for explicit confirmation first — the
+/// dialog explains the atomic cascade (songs leave All My Music and all
+/// playlists) and that original files are never touched.
 struct SidebarView: View {
     @ObservedObject var viewModel: MusicLibraryViewModel
     @ObservedObject var navigation: LibraryNavigationModel
@@ -49,6 +53,8 @@ struct SidebarView: View {
     @StateObject private var naming = PlaylistNamingState()
     /// Pending deletion shown in the confirmation dialog.
     @StateObject private var deletion = PlaylistDeletionState()
+    /// M6.4: source awaiting the destructive removal confirmation.
+    @StateObject private var sourceRemoval = SourceRemovalState()
     /// M6.3: session-scoped disclosure state of the Music Sources section
     /// (COLLAPSED on every fresh launch; see `SourcesDisclosureState`).
     @StateObject private var sourcesDisclosure = SourcesDisclosureState()
@@ -88,6 +94,23 @@ struct SidebarView: View {
         } message: {
             Text(deletionDialog.message)
         }
+        // M6.4 native removal confirmation: "Remove Source" is a
+        // consequential, destructive action — it unregisters the source AND
+        // (atomically) removes the source's songs from All My Music and all
+        // playlists. The dialog is the ONLY path to `removeSource`.
+        .confirmationDialog(
+            sourceRemovalDialog.title,
+            isPresented: Binding(
+                get: { sourceRemoval.pendingSource != nil },
+                set: { if !$0 { sourceRemoval.pendingSource = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            Button("Remove Source", role: .destructive) { confirmSourceRemoval() }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text(sourceRemovalDialog.message)
+        }
     }
 
     // MARK: - Section A: Music Sources
@@ -117,7 +140,7 @@ struct SidebarView: View {
                             isSelected: navigation.selection == .source(source.id),
                             onRescan: { viewModel.rescan(sourceID: source.id) },
                             onCancelScan: { viewModel.cancelScan(sourceID: source.id) },
-                            onRemove: { viewModel.removeSource(id: source.id) }
+                            onRemove: { sourceRemoval.pendingSource = source }
                         ) {
                             navigation.select(.source(source.id))
                         }
@@ -239,6 +262,25 @@ struct SidebarView: View {
         return (
             title: "Delete “\(name)”?",
             message: "The playlist will be removed from bentō. The original audio files will NOT be deleted, and My Music and other playlists are not affected."
+        )
+    }
+
+    // MARK: - M6.4 source removal confirmation
+
+    /// Confirmed removal: the ONE atomic store mutation (unregister + retire
+    /// + membership cascade) runs through the library ViewModel; observer
+    /// synchronization and playback/navigation routing fire from there.
+    private func confirmSourceRemoval() {
+        guard let source = sourceRemoval.pendingSource else { return }
+        sourceRemoval.pendingSource = nil
+        viewModel.removeSource(id: source.id)
+    }
+
+    private var sourceRemovalDialog: (title: String, message: String) {
+        let name = sourceRemoval.pendingSource?.name ?? "source"
+        return (
+            title: "Remove “\(name)”?",
+            message: "Removing this source will also remove its songs from All My Music and all playlists.\n\nYour original music files will not be deleted or modified."
         )
     }
 
@@ -489,4 +531,15 @@ private final class PlaylistNamingState: ObservableObject {
 @MainActor
 private final class PlaylistDeletionState: ObservableObject {
     @Published var pendingPlaylist: PlaylistRecord?
+}
+
+// MARK: - Source removal state (M6.4)
+
+/// Holds the source awaiting its destructive removal confirmation (M6.4).
+/// "Remove Source" ALWAYS goes through this dialog — the destructive action
+/// never fires directly from the row menu, and Cancel changes nothing at all
+/// (no registration, membership, playlist, playback or persistence touch).
+@MainActor
+final class SourceRemovalState: ObservableObject {
+    @Published var pendingSource: MusicSource?
 }

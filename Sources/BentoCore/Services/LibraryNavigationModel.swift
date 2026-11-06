@@ -6,10 +6,10 @@ import SwiftUI
 /// - `source(id)`: the right-hand track table shows ONLY that source's
 ///   discovered tracks; double-click builds the playback queue from that
 ///   source's snapshot alone.
-/// - `myMusic`: the "All My Music" collection context. Membership management
-///   is NOT implemented yet (later M5 phase), so the right side shows an
-///   explicit empty state — scanned source tracks are deliberately NOT
-///   treated as curated collection content.
+/// - `myMusic`: the "All My Music" collection context (M6.1). The right side
+///   shows exactly the persisted membership resolved against the current
+///   scan state — scanned source tracks are still deliberately NOT treated
+///   as curated collection content on their own.
 /// - `playlist(id)`: a persisted playlist record (M5 Phase 4). The right
 ///   side shows the playlist's stored tracks in saved order; entries are
 ///   resolved against the current scan state exactly like All My Music.

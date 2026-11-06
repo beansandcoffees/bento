@@ -250,7 +250,9 @@ struct LibraryView: View {
             ContentUnavailableView {
                 Label("All My Music", systemImage: "music.note.list")
             } description: {
-                Text("Your collection is empty. Browse a music source, then right-click one or more tracks and choose “Add to My Music”.")
+                Text(viewModel.sources.isEmpty
+                    ? "Add a music source to get started."
+                    : "Your collection is empty. Browse a music source, then right-click one or more tracks and choose “Add to My Music”.")
             }
         } else {
             TrackListView(
@@ -293,7 +295,9 @@ struct LibraryView: View {
                     ContentUnavailableView {
                         Label("Empty Playlist", systemImage: "music.note.list")
                     } description: {
-                        Text("This playlist has no tracks yet. Right-click one or more tracks anywhere in bentō and choose Add to Playlist › “\(playlist.name)”.")
+                        Text(viewModel.sources.isEmpty
+                            ? "Add a music source to get started."
+                            : "This playlist has no tracks yet. Right-click one or more tracks anywhere in bentō and choose Add to Playlist › “\(playlist.name)”.")
                     }
                 } else {
                     TrackListView(

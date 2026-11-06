@@ -34,13 +34,44 @@ or deletes source music.
   leaves the on-disk data untouched). Sources are restored with their
   original persistent IDs at launch and rescanned automatically; temporarily
   unavailable sources (offline NAS/drive) stay registered and can be
-  rescanned later. Explicitly `Remove Source` retires the record (identity +
-  root URL) instead of deleting it, so future collection references for that
-  source stay resolvable. Tracks carry a persistent `stableRef`
+  rescanned later. Explicitly `Remove Source` (behind a native confirmation
+  dialog since M6.4) unregisters the source, retires its record (identity +
+  root URL kept for deterministic ID reuse on re-add) and removes the
+  source's songs from All My Music and all playlists — in ONE atomic store
+  mutation. Tracks carry a persistent `stableRef`
   (`TrackRef = sourceID + relativePath`) next to the per-scan runtime `id`;
   it is byte-stable across rescans and restarts. My Music and Playlists
   fields exist in the document schema but remain empty until later M5
   phases.
+- **M6.1** – Authoritative library (schema v2): "All My Music" becomes the
+  authoritative curated collection (`myMusic` in `library.json`); a
+  `TrackRef` may live in many playlists, but playlist membership is always a
+  subset of My Music membership. Old v1 documents migrate once at launch
+  (`LibraryMigration`), guarded by an immutable pre-migration snapshot file
+  (`library.json.pre-migration-v1`); failed migrations leave the on-disk
+  data untouched and surface explicitly. Adding a track to a playlist
+  atomically imports it into My Music (one store mutation).
+- **M6.2** – Intelligent library actions: context menus follow the
+  platform-delivered target set (single vs. multi-selection); "Remove from
+  My Music" always runs behind a confirmation dialog and then cascades —
+  in ONE atomic mutation — to every containing playlist; multi-selections
+  offer only the counted batch import ("Add N New Songs to My Music"); the
+  "Add to Playlist" submenu lists only playlists not already holding the
+  target.
+- **M6.3** – Navigation polish: the Music Sources sidebar section is
+  collapsible (collapsed on fresh launch, session-scoped); every launch
+  starts on All My Music; collapsing sources never touches registration,
+  scans, navigation or playback.
+- **M6.4** – Stabilization & confirmed product corrections: repository-wide
+  stability audit with a fixed source-scoped cancellation count; explicit
+  "Remove Source" always runs behind a native confirmation dialog and then
+  unregisters the source and removes its songs from All My Music and ALL
+  playlists in ONE atomic store mutation; re-adding the same folder restores
+  the source identity but never auto-repopulates removed memberships;
+  temporarily offline sources stay fully registered with all memberships
+  intact; with zero sources the normal window layout remains usable (sidebar
+  with All My Music and playlists, small empty-state message in the content
+  area). No new product functionality beyond the approved corrections.
 
 ## Build & Launch
 
@@ -72,7 +103,8 @@ XCTest's runtime is bundled with full Xcode rather than Command Line Tools.
 
 **Reliable, verified procedure (M5 Phase 6, CLT 27.0 / Swift 6.4):** load the
 Testing macro plugin explicitly from the command line. Repeated runs of the
-FULL suite (154 tests) pass reliably this way, while plain `swift test`
+FULL suite (206 tests in 25 suites) pass reliably this way, while plain
+`swift test`
 intermittently fails to load the `TestingMacros` plugin ("plugin for module
 'TestingMacros' not found") — the same flaky in-process mechanism that earlier
 motivated manifest-level workarounds. The toolchain path is deliberately NOT
@@ -108,7 +140,15 @@ persistence roundtrips with atomic writes, backup recovery, unsupported-
 schema and corruption rejection without data overwrites, explicit write-
 failure reporting, source restoration with stable IDs across restarts,
 retirement/re-add identity reuse, duplicate prevention, and the untouched-
-files guarantee over the whole persistence pipeline.
+files guarantee over the whole persistence pipeline. On top of that, the
+M6 suites verify: schema v1→v2 migration with immutable pre-migration
+snapshot, unsupported-schema protection and failed-migration reporting,
+authoritative My Music membership with duplicate prevention, atomic
+source-to-playlist import (playlist ⊆ My Music), multiple playlists
+referencing the same TrackRef, the confirmed cascading removal behind its
+dialog state, preservation of offline/missing/retired-source references,
+no re-import of intentionally removed tracks, the M6.3 start destination
+and source-disclosure rules, and the per-source cancellation count.
 
 Note: `swift test` without the flags above can intermittently fail to load
 the `TestingMacros` plugin (a flaky in-process mechanism); the command above
@@ -116,12 +156,13 @@ loads the plugin library explicitly and is the reliable invocation. If a
 compile with interleaved errors occurs, delete `.build/out` once before
 re-running; `-j 1` is another stable fallback.
 
-## Architecture (M2 + M3 + M4 + M5)
+## Architecture (M2–M6)
 
 ```
 Sources/BentoCore/   testable core (models, access, discovery, metadata, ViewModel)
                      + Playback/ (state model, pure PlaybackQueue, AVPlayer engine)
-                     + Core/Persistence/ (LibraryDocument models + BentoLibraryStore)
+                     + Core/Persistence/ (LibraryDocument schema v2, LibraryMigration,
+                       BentoLibraryStore)
 Sources/bento/       thin executable: AppModel (ONE shared store + model graph,
                      M5 Phase 6) + SwiftUI views
 Tests/bentoTests/    Swift Testing suites (temporary fixture factory, integrity checks)
@@ -146,7 +187,8 @@ orchestration, concurrency-capped metadata reads) → `PlaybackViewModel`
 M5 identity & persistence: `TrackRef` (validated `sourceID` +
 root-relative POSIX path; escaping/malformed paths are rejected at
 construction AND at decoding) → `SourceRecord` / `PlaylistRecord` /
-`LibraryDocument` (schema version 1; playlists + myMusic fields reserved) →
+`LibraryDocument` (schema version 2 since M6.1; v1 documents migrate once
+at launch behind an immutable pre-migration snapshot) →
 `BentoLibraryStore` (@MainActor; atomic `Data.write(.atomic)` writes to
 `library.json` + a `library.json.bak` last-known-good copy; explicit
 LoadResults/SaveResults; read-only safe mode after unrecoverable loads that
@@ -155,39 +197,56 @@ persists immediately). `MusicLibraryViewModel` takes an optional store:
 nil = exact M4 session behavior (all existing flows/tests unchanged);
 with a store it restores sources at init (original IDs, automatic scan for
 accessible sources, `unavailable` state for offline ones) and persists
-source additions/removals right away. Removal RETIRES the `SourceRecord`
-into `document.retiredSources` (identity + root URL kept for future orphan
-resolution; re-adding the same folder revives the original ID).
+source additions/removals right away. Removal retires the `SourceRecord`
+into `document.retiredSources` and — since M6.4 — removes the source's
+memberships (My Music + playlists) in the SAME atomic mutation, behind a
+native confirmation dialog; re-adding the folder revives the original ID
+but never resurrects intentionally removed memberships.
 
-M4 playback presentation: `LibraryView` renders a GeometryReader-sized
-two-column layout — left column = `SourceSectionView` + `NowPlayingView`
-(controls relocated from the retired `PlayerBarView`, shared
-`PlaybackViewModel`), right column = the native `Table` in `TrackListView`
-with a first-column playing indicator. Artwork flows
+M6 state owners: `CollectionsViewModel` owns My Music membership and
+`PlaylistsViewModel` owns playlists; both read straight through to the ONE
+shared store document (no mirrored state) and run every mutation through
+the single `store.mutate` write path. `PlaylistsViewModel` imports missing
+references into My Music inside its own atomic mutation; the confirmed
+"Remove from My Music" cascade (`CollectionsViewModel.
+removeFromMyMusicEverywhere`) removes membership and every containing
+playlist's entries in ONE mutation. `MyMusicResolver` maps persisted refs
+to display rows (available / fileMissing / sourceOffline / sourceRemoved /
+unknownSource) with deterministic row identity — membership is never
+deleted implicitly.
+
+Playback presentation: the main window shows `SidebarView` (sources,
+All My Music, playlists), the right-hand native `Table` in `TrackListView`
+(double-click via the `TableViewInteractionBridge`, context menus via the
+native `.contextMenu(forSelectionType:menu:)`), and the compact full-width
+`PlayerBarView` as the only player UI. With zero registered sources the
+window shows the full `EmptyStateView` instead. Artwork flows
 `TrackArtworkLoader` (AVFoundation + ImageIO, off-main, bounded thumbnails)
 → `NowPlayingArtworkStore` (@MainActor, session-token invalidation, small
-in-memory cache) → `NowPlayingView`.
+in-memory cache) → the player bar.
 
-## Current limitations (M2–M5 Phase 1)
+## Current limitations (as of M6.3)
 
 - Development build is **not sandboxed**; folder access comes from the user's
   explicit choice in the native open panel. Security-scoped bookmarks are a
-  future milestone (once sandboxing ships) — the `SourceRecord.bookmark`
-  field is reserved and stays `nil` in Phase 1; none of that infrastructure
+  future step (once sandboxing ships) — the `SourceRecord.bookmark`
+  field is reserved and stays `nil`; none of that infrastructure
   is active in the code.
-- Sources persist across launches (M5 Phase 1); tracks/filenames reappear via
+- Sources persist across launches; scanned tracks/filenames reappear via
   rescan at startup. Track *runtimes* (`Track.id`, queue, playing state) are
-  still session-only by design. My Music and Playlists are schema-reserved
-  but not yet implemented.
+  still session-only by design (Restore Listening Context is postponed to a
+  separate future branch). My Music and Playlists are fully persisted since
+  M6.
 - Track identity is the `(sourceID, relativePath)` pair: renaming or moving a
-  file inside its source makes the old reference resolve as "unavailable" in
-  a future collection context — no fuzzy matching, no silent substitution.
+  file inside its source makes the old reference resolve as "unavailable" —
+  no fuzzy matching, no silent substitution. Finding missing tracks and
+  cleaning up the library are postponed to a later phase.
 - bentō's persistence data lives in `Application Support/bento/` only; a
   corrupted primary file is recovered from the backup in memory and only
   rewritten at the next user-initiated change; unrecoverable data is never
   overwritten (read-only safe mode).
-- Table, source list and Now Playing are functional placeholders; the final
-  design is created in Figma.
+- Table, sidebar source list and player bar are functional placeholders; the
+  final design is created in Figma.
 - Network mounts (NAS) work through the same code path (playback included)
   but were not tested on real hardware in development.
 - Verified playback formats (automated fixtures): WAV, AIFF, CAF (PCM),

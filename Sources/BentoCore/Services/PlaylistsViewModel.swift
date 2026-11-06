@@ -433,6 +433,25 @@ public final class PlaylistsViewModel: ObservableObject {
         return changed
     }
 
+    /// M6.4 session-only support for the EXPLICIT, confirmed source removal
+    /// cascade: removes every session-playlist entry whose reference belongs
+    /// to the removed source, in memory. The records themselves (including
+    /// now-empty ones) survive. Returns whether anything changed; the
+    /// observer counter advances only when it did.
+    func removeSessionReferences(fromSource sourceID: UUID) -> Bool {
+        var changed = false
+        for index in sessionPlaylists.indices {
+            let current = sessionPlaylists[index].trackRefs
+            let remaining = current.filter { $0.sourceID != sourceID }
+            if remaining.count != current.count {
+                sessionPlaylists[index].trackRefs = remaining
+                changed = true
+            }
+        }
+        if changed { playlistsVersion += 1 }
+        return changed
+    }
+
     // MARK: - Plumbing
 
     /// Applies one playlist record change and persists it immediately.
