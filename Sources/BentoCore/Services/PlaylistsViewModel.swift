@@ -23,12 +23,16 @@ import Foundation
 /// - **Insertion order is preserved**; adding an existing reference does not
 ///   create duplicates (`.unchanged` outcome). Removal keeps the order of
 ///   the remaining entries.
-/// - **M6.1 transitional exception (closed in M6.2)**: removing references
-///   from a playlist — and removing tracks from My Music — never cascades
-///   into the other collection. Playlist entries may therefore TEMPORARILY
-///   outlive their My Music membership after an explicit removal; nothing is
-///   ever deleted silently, and the startup migration never re-adds
-///   intentionally removed tracks.
+/// - **M6.2 cascade closed the M6.1 transitional exception**: removing
+///   references from a playlist still affects ONLY that playlist (My Music
+///   and other playlists stay untouched), but the reverse direction — a
+///   CONFIRMED "Remove from My Music" — now removes the SAME TrackRef from
+///   every containing playlist in ONE document mutation
+///   (implemented by `CollectionsViewModel.removeFromMyMusicEverywhere`).
+///   Playlist entries therefore never outlive their My Music membership
+///   anymore. Nothing is ever deleted silently, the startup migration
+///   never re-adds intentionally removed tracks, and original audio files
+///   are never touched.
 /// - **File safety contract**: playlist operations only write reference
 ///   lists inside bentō's own persistence document. Original audio files are
 ///   never copied, moved, renamed, retagged, loaded for writing, or deleted.
@@ -396,6 +400,37 @@ public final class PlaylistsViewModel: ObservableObject {
     /// Clears the surfaced persistence warning after the user acknowledged it.
     public func clearPersistenceFailure() {
         persistenceFailureMessage = nil
+    }
+
+    // MARK: - M6.2: cascading-removal support (collections-layer hooks)
+
+    /// M6.2: observer refresh AFTER the collections layer removed playlist
+    /// entries through its OWN store mutation (confirmed cascading removal).
+    /// The document mutation happened elsewhere (single-writer contract);
+    /// only the observation counter advances so playlist views re-render the
+    /// authoritative state. No persistence, no session state to mirror.
+    func noteExternalPlaylistMembershipChange() {
+        playlistsVersion += 1
+    }
+
+    /// M6.2 session-only support for the confirmed cascade: removes refs
+    /// from ALL session playlists in memory (store-mode cascades apply the
+    /// playlist changes inside the collections layer's own document
+    /// mutation instead). Returns whether anything changed; the observer
+    /// counter advances only when it did.
+    func removeRefsFromSessionPlaylists(_ refs: [TrackRef]) -> Bool {
+        let removed = Set(refs)
+        var changed = false
+        for index in sessionPlaylists.indices {
+            let current = sessionPlaylists[index].trackRefs
+            let remaining = current.filter { !removed.contains($0) }
+            if remaining.count != current.count {
+                sessionPlaylists[index].trackRefs = remaining
+                changed = true
+            }
+        }
+        if changed { playlistsVersion += 1 }
+        return changed
     }
 
     // MARK: - Plumbing

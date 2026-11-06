@@ -1,9 +1,9 @@
 import SwiftUI
 import BentoCore
 
-/// Right content area (M5 Phase 2, extended in M5 Phase 3 + 4) — the native
-/// track table as the PRIMARY content, driven by the sidebar selection owned
-/// by `LibraryNavigationModel`.
+/// Right content area (M5 Phase 2, extended in M5 Phase 3 + 4 + M6.2) — the
+/// native track table as the PRIMARY content, driven by the sidebar selection
+/// owned by `LibraryNavigationModel`.
 ///
 /// - A selected source shows ONLY that source's tracks, with its scan /
 ///   loading / error / unavailable / empty states. A small checkmark column
@@ -16,6 +16,12 @@ import BentoCore
 ///   resolved against the current scan state with the SAME Phase 3
 ///   resolution logic (unavailable entries stay visible, never play, and
 ///   never leave the playlist automatically).
+///
+/// M6.2: "Remove from My Music" is a consequential action — it runs ONLY
+/// behind this view's native confirmation dialog, which explains the
+/// playlist cascade, and then applies the CONFIRMED CASCADE removal (My
+/// Music + every containing playlist, one atomic store mutation) through
+/// `CollectionsViewModel.removeFromMyMusicEverywhere`.
 ///
 /// Playback is independent of navigation: switching destinations keeps
 /// playback running; the playing indicator appears only when the currently
@@ -34,6 +40,11 @@ struct LibraryView: View {
     /// Phase 4: shared playlist state (same store as `viewModel`).
     @ObservedObject var playlists: PlaylistsViewModel
 
+    /// M6.2 pending "Remove from My Music" confirmation (`@State` cannot be
+    /// used in this toolchain — same `@StateObject` pattern as the sidebar
+    /// dialogs and the table selection).
+    @StateObject private var myMusicRemoval = MyMusicRemovalState()
+
     var body: some View {
         VStack(spacing: 0) {
             contentHeader
@@ -47,6 +58,25 @@ struct LibraryView: View {
             // Repair/seed the destination for the freshly mounted content
             // (e.g. restart with restored sources, or the first-add path).
             navigation.reconcile(with: viewModel.sources)
+        }
+        // M6.2 confirmed "Remove from My Music": the destructive cascade is
+        // never reachable without this dialog (planner offers the item only
+        // for ONE member target; the dialog explains exactly what is removed
+        // from bentō and what is NOT affected).
+        .confirmationDialog(
+            "Remove “\(myMusicRemoval.pending?.title ?? "")” from My Music?",
+            isPresented: Binding(
+                get: { myMusicRemoval.pending != nil },
+                set: { if !$0 { myMusicRemoval.pending = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            Button("Remove from My Music", role: .destructive) {
+                confirmMyMusicRemoval()
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text(myMusicRemovalMessage)
         }
     }
 
@@ -179,11 +209,15 @@ struct LibraryView: View {
                         collections.addToMyMusic(rows)
                     },
                     onRemove: { rows in
-                        collections.removeFromMyMusic(rows)
+                        // M6.2: removal NEVER fires directly — the confirmed
+                        // cascade runs behind the dialog below the content.
+                        requestMyMusicRemovalConfirmation(for: rows)
                     }
                 ),
                 playlistActions: PlaylistTrackMenuActions<Track>(
-                    addTargets: playlistTargets(excluding: nil),
+                    addDestinations: { targets in
+                        playlistDestinations(for: targets, excluding: nil)
+                    },
                     onAdd: { targetID, rows in
                         playlists.addTracks(rows, to: targetID)
                     },
@@ -229,12 +263,15 @@ struct LibraryView: View {
                 collectionActions: TrackCollectionActions<MyMusicRow>(
                     onAdd: nil,
                     onRemove: { rows in
-                        // Also removes unavailable (membership-only) entries.
-                        collections.removeFromMyMusic(refs: rows.map(\.ref))
+                        // Also removes unavailable (membership-only) entries —
+                        // M6.2 as the CONFIRMED cascade (membership + playlists).
+                        requestMyMusicRemovalConfirmation(for: rows)
                     }
                 ),
                 playlistActions: PlaylistTrackMenuActions<MyMusicRow>(
-                    addTargets: playlistTargets(excluding: nil),
+                    addDestinations: { targets in
+                        playlistDestinations(for: targets, excluding: nil)
+                    },
                     onAdd: { targetID, rows in
                         playlists.addRefs(rows.map(\.ref), to: targetID)
                     },
@@ -274,7 +311,9 @@ struct LibraryView: View {
                             onRemove: nil
                         ),
                         playlistActions: PlaylistTrackMenuActions<MyMusicRow>(
-                            addTargets: playlistTargets(excluding: playlistID),
+                            addDestinations: { targets in
+                                playlistDestinations(for: targets, excluding: playlistID)
+                            },
                             onAdd: { targetID, rows in
                                 playlists.addRefs(rows.map(\.ref), to: targetID)
                             },
@@ -300,11 +339,63 @@ struct LibraryView: View {
     }
 
     /// All playlists offered in the track context menu's "Add to Playlist"
-    /// submenu, excluding the playlist currently being viewed (adding a
-    /// playlist's own entries to itself is never a useful action; the VM
-    /// would deduplicate anyway).
-    private func playlistTargets(excluding excludedID: UUID?) -> [PlaylistRecord] {
-        playlists.playlists.filter { $0.id != excludedID }
+    /// submenu for the DELIVERED target rows (M6.2): filtered by TrackRef
+    /// identity — a playlist appears only when NONE of the target refs is
+    /// already a member — and the playlist currently being viewed is never
+    /// its own destination. An empty result hides the submenu entirely.
+    private func playlistDestinations(
+        for rows: [some TrackDisplayRow],
+        excluding excludedID: UUID?
+    ) -> [PlaylistRecord] {
+        PlaylistDestinationFilter.eligible(
+            for: rows.compactMap { $0.stableRef },
+            in: playlists.playlists,
+            excluding: excludedID
+        )
+    }
+
+    // MARK: - M6.2 confirmed "Remove from My Music"
+
+    /// Opens the confirmation dialog for the removal of ONE member track.
+    /// The planner only offers the item for a single member target; the
+    /// guard keeps the wiring honest anyway (multi-target removals are
+    /// never wired at the menu level).
+    private func requestMyMusicRemovalConfirmation(
+        for rows: [some TrackDisplayRow]
+    ) {
+        guard rows.count == 1, let row = rows.first, let ref = row.stableRef else {
+            return
+        }
+        myMusicRemoval.pending = PendingMyMusicRemoval(
+            ref: ref,
+            title: row.displayTitle,
+            containingPlaylistCount: playlists.playlists.filter {
+                $0.trackRefs.contains(ref)
+            }.count
+        )
+    }
+
+    /// Dialog message: what is removed from bentō (membership + every
+    /// containing playlist) and what is NOT affected (original audio file).
+    private var myMusicRemovalMessage: String {
+        guard let pending = myMusicRemoval.pending else { return "" }
+        var message = "The song will be removed from All My Music."
+        if pending.containingPlaylistCount > 0 {
+            message += " It will also be removed from "
+                + "\(pending.containingPlaylistCount) playlist\(pending.containingPlaylistCount == 1 ? "" : "s") that contain it."
+        }
+        message += " The original audio file will NOT be deleted or modified."
+        return message
+    }
+
+    /// Confirms the removal: the ONE atomic cascade mutation
+    /// (My Music + every containing playlist). Cancellation leaves all
+    /// memberships unchanged — this path only runs from the dialog's
+    /// destructive button.
+    private func confirmMyMusicRemoval() {
+        guard let ref = myMusicRemoval.pending?.ref else { return }
+        myMusicRemoval.pending = nil
+        collections.removeFromMyMusicEverywhere(refs: [ref])
     }
 
     /// Starts playback with a snapshot of the SELECTED source's track list
@@ -425,10 +516,17 @@ struct LibraryView: View {
 
 /// Native table of the currently displayed rows (M5 Phase 2 table, generic in
 /// M5 Phase 3). Missing values show an em dash. Double-click on a row plays
-/// that row; secondary click offers My Music collection actions (Phase 3) and
-/// playlist actions — an "Add to Playlist ›" submenu plus, inside a playlist,
-/// a "Remove from Playlist" action (Phase 4), all through the native
+/// that row; secondary click offers My Music actions (Phase 3) and playlist
+/// actions — an "Add to Playlist ›" submenu (M6.2: only playlists NOT already
+/// holding the selected track) plus, inside a playlist, a "Remove from
+/// Playlist" action (Phase 4), all through the native
 /// `.contextMenu(forSelectionType:menu:)` modifier.
+///
+/// M6.2 menus: ONE target gets membership-decided items ("Add to My Music"
+/// for non-members, "Remove from My Music" for members — the removal always
+/// goes through the controller's confirmation dialog); MULTIPLE targets get
+/// ONLY the counted batch import ("Add N New Songs to My Music") — no batch
+/// remove, no playlist batch actions, no cascading removal.
 ///
 /// Implementation notes:
 /// - The double-click path runs through the `TableViewInteractionBridge`
@@ -571,42 +669,34 @@ struct TrackListView<Row: TrackDisplayRow>: View {
     @ViewBuilder
     private func collectionMenuItems(for selectedIDs: Set<UUID>) -> some View {
         let targets = rows.filter { selectedIDs.contains($0.id) }
-        let memberFlags = targets.map { row in
+        let refs = targets.map { row in
+            row.stableRef
+        }
+        let memberFlags = targets.map { row -> Bool in
             row.stableRef.map { memberRefs.contains($0) } ?? false
         }
+        // M6.2 planner: single targets keep the membership rule; multiple
+        // targets get ONLY the counted batch import (no batch remove, no
+        // playlist batch actions, no cascading removal).
         let plan = MyMusicMenuPlanner.plan(
+            refs: refs,
             memberFlags: memberFlags,
             allowsAdding: collectionActions.onAdd != nil,
             allowsRemoving: collectionActions.onRemove != nil
         )
+        // Playlist destinations are computed for the ACTUAL target refs per
+        // invocation (M6.2); multi-selections never get playlist actions.
+        let destinations: [PlaylistRecord] = targets.count == 1
+            ? playlistActions.addDestinations(targets)
+            : []
         let offersMyMusic = plan.offersAdd || plan.offersRemove
-        let offersPlaylist = offersPlaylistItems(for: targets)
+        let offersPlaylist = targets.count == 1 && (
+            (playlistActions.onAdd != nil && !destinations.isEmpty)
+                || playlistActions.onRemoveFromCurrent != nil
+        )
 
-        if offersMyMusic {
-            myMusicMenuButtons(for: targets, plan: plan)
-        }
-        if offersMyMusic && offersPlaylist {
-            Divider()
-        }
-        if offersPlaylist {
-            playlistMenuButtons(for: targets)
-        }
-    }
-
-    /// Whether any playlist menu item is offered for the target rows. Empty
-    /// target sets (header / empty-area clicks) never produce items.
-    private func offersPlaylistItems(for targets: [Row]) -> Bool {
-        guard !targets.isEmpty else { return false }
-        let hasTargets = playlistActions.onAdd != nil && !playlistActions.addTargets.isEmpty
-        let hasRemove = playlistActions.onRemoveFromCurrent != nil
-        return hasTargets || hasRemove
-    }
-
-    /// My Music group (unchanged Phase 3 behavior).
-    @ViewBuilder
-    private func myMusicMenuButtons(for targets: [Row], plan: MyMusicMenuPlan) -> some View {
         if plan.offersAdd {
-            Button("Add to My Music") {
+            Button(plan.addLabel ?? "Add to My Music") {
                 collectionActions.onAdd?(targets)
             }
         }
@@ -615,16 +705,24 @@ struct TrackListView<Row: TrackDisplayRow>: View {
                 collectionActions.onRemove?(targets)
             }
         }
+        if offersMyMusic && offersPlaylist {
+            Divider()
+        }
+        if offersPlaylist {
+            playlistMenuButtons(for: targets, destinations: destinations)
+        }
     }
 
-    /// Playlist group (Phase 4). The submenu lists the playlists in stored
-    /// order; "Remove from Playlist" is only wired when the table currently
-    /// displays a playlist.
+    /// Playlist group (Phase 4, M6.2 destination filtering). The submenu
+    /// lists ONLY the playlists that do not already hold the target's
+    /// TrackRef — computed for the delivered single target; the empty list
+    /// (the track is in every playlist) hides the submenu entirely.
+    /// "Remove from Playlist" is only wired inside a playlist view.
     @ViewBuilder
-    private func playlistMenuButtons(for targets: [Row]) -> some View {
-        if playlistActions.onAdd != nil, !playlistActions.addTargets.isEmpty {
+    private func playlistMenuButtons(for targets: [Row], destinations: [PlaylistRecord]) -> some View {
+        if playlistActions.onAdd != nil, !destinations.isEmpty {
             Menu {
-                ForEach(playlistActions.addTargets) { playlist in
+                ForEach(destinations) { playlist in
                     Button(playlist.name) {
                         playlistActions.onAdd?(playlist.id, targets)
                     }
@@ -703,29 +801,59 @@ final class TableRowSelection: ObservableObject {
 struct TrackCollectionActions<Row: TrackDisplayRow> {
     /// nil ⇒ "Add to My Music" is never offered (e.g. inside All My Music).
     var onAdd: (([Row]) -> Void)?
-    /// nil ⇒ "Remove from My Music" is never offered (e.g. non-member
-    /// rows in a source table).
+    /// nil ⇒ "Remove from My Music" is never offered (e.g. non-member rows
+    /// in a source table). M6.2: the implementation opens the confirmation
+    /// dialog — the CONFIRMED CASCADE removal runs from the dialog confirm
+    /// action, never directly from the menu.
     var onRemove: (([Row]) -> Void)?
 
     var hasAny: Bool { onAdd != nil || onRemove != nil }
 }
 
-// MARK: - Playlist context-menu actions (M5 Phase 4)
+// MARK: - Playlist context-menu actions (M5 Phase 4, M6.2 destinations)
 
 /// Playlist action closures for the track table context menu, rendered by
-/// the SAME native modifier as the My Music items. The submenu lists the
-/// playlists in stored order; each entry receives the target rows in
-/// displayed-table order (the VM de-duplicates and appends at the end).
+/// the SAME native modifier as the My Music items. M6.2: the "Add to
+/// Playlist" subsection lists ONLY playlists that do not already contain
+/// the selected track — the eligibility is therefore computed per target
+/// set (the closure receives the delivered target rows) instead of per view.
+/// Each menu entry receives the target rows in displayed-table order (the
+/// VM de-duplicates and appends at the end).
 struct PlaylistTrackMenuActions<Row: TrackDisplayRow> {
-    /// Playlists offered in the "Add to Playlist" submenu (stored order).
-    /// When viewing a playlist, the current playlist is excluded.
-    var addTargets: [PlaylistRecord]
+    /// Eligible playlist destinations for the delivered targets (stored
+    /// order). M6.2 rule: exclude every playlist that already holds any of
+    /// the target refs AND the currently viewed playlist. Empty result ⇒
+    /// the submenu is omitted entirely.
+    var addDestinations: ([Row]) -> [PlaylistRecord]
     /// Adds the given rows (in displayed-table order) to the target playlist.
     /// Excludes the current playlist in playlist views.
     var onAdd: ((UUID, [Row]) -> Void)?
     /// Offered ONLY when the table displays a playlist: removes the target
     /// rows from the currently viewed playlist (and only from it).
     var onRemoveFromCurrent: (([Row]) -> Void)?
+}
+
+// MARK: - M6.2 confirmed "Remove from My Music" state
+
+/// The member track awaiting the removal confirmation. The playlist count
+/// is a dialog information detail (how many playlists currently contain the
+/// ref); it is computed when the dialog opens — the cascade itself works
+/// purely on the ref identity and sees the CURRENT containing playlists.
+@MainActor
+struct PendingMyMusicRemoval: Equatable {
+    let ref: TrackRef
+    /// Display title for the dialog title (row display data).
+    let title: String
+    /// Playlists currently containing the ref (dialog information only).
+    let containingPlaylistCount: Int
+}
+
+/// Holds the track awaiting the confirm dialog. `@State` cannot be used in
+/// this toolchain (missing SwiftUIMacros plugin — see the other dialog
+/// state notes), so it lives in a small `@StateObject` beside the view.
+@MainActor
+final class MyMusicRemovalState: ObservableObject {
+    @Published var pending: PendingMyMusicRemoval?
 }
 
 // MARK: - Bridge host view (shared)

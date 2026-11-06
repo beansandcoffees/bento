@@ -71,6 +71,11 @@ final class AppModel: ObservableObject {
         // inside its own atomic document mutations; the optional coupling
         // keeps collection observers and session-only membership in sync.
         self.playlists = PlaylistsViewModel(store: store, collections: collections)
+        // M6.2: the reverse coupling — the confirmed "Remove from My Music"
+        // cascade removes playlist entries inside ITS own store mutation and
+        // uses this link to refresh playlist observers (and to remove the
+        // entries from session playlists in session-only mode).
+        collections.playlists = self.playlists
 
         // D1 wiring (previously done in `ContentView.onAppear`): the removal
         // of a source first updates playback (stop-or-continue), then routes

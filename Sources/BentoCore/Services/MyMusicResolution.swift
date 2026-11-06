@@ -191,41 +191,120 @@ extension TrackRef {
 // MARK: - Context menu planning (pure, unit-testable)
 
 /// Pure decision about which My-Music context menu items are offered for a
-/// given set of target rows (M5 Phase 3). The platform delivers the target
-/// set (clicked row / click-row-inside-selection / empty area — verified on
-/// this OS version with an in-process synthetic-event probe); this planner
-/// then decides item visibility per the product rule:
+/// given set of target rows (M5 Phase 3, reshaped by M6.2). The platform
+/// delivers the target set (clicked row / click-row-inside-selection /
+/// empty area — verified on this OS version with an in-process synthetic-
+/// event probe); this planner then decides item visibility per the product
+/// rules:
 ///
 /// - no targets ⇒ no items at all (header / empty area clicks can never
 ///   modify membership)
-/// - at least one non-member target ⇒ offer "Add to My Music" (if adding is
-///   allowed); adding targets are all offered (the VM de-duplicates)
-/// - at least one member target ⇒ offer "Remove from My Music" (if removing
-///   is allowed); removing targets are all offered (the VM ignores
-///   non-members)
+/// - ONE target ⇒ membership decides: non-member "Add to My Music" or
+///   member "Remove from My Music" — never both, never a redundant add
+///   for something already in My Music
+/// - MULTIPLE targets (M6.2) ⇒ ONLY the batch import, offered when at
+///   least one selected track is genuinely new, labeled with the accurate
+///   count after duplicate-TrackRef removal, membership exclusion and
+///   identity-less-row exclusion. Batch "Remove from My Music" and
+///   cascading removals through the context menu are NOT offered; playlist
+///   batch actions are likewise out (the view gates them on single targets).
 public struct MyMusicMenuPlan: Equatable, Sendable {
+    /// true ⇒ the Add action is offered; the label is in `addLabel`.
     public let offersAdd: Bool
+    /// Menu label of the Add action (nil ⇒ not offered). Single targets keep
+    /// the plain "Add to My Music"; multi-selections report the accurate
+    /// new-songs count ("Add 3 New Songs to My Music").
+    public let addLabel: String?
     public let offersRemove: Bool
+    /// M6.2: number of genuinely NEW TrackRefs among the targets (deduped,
+    /// members and identity-less rows excluded) — the displayed import count.
+    public let newSongsCount: Int
 
-    public init(offersAdd: Bool, offersRemove: Bool) {
+    public init(offersAdd: Bool, addLabel: String? = nil,
+                offersRemove: Bool, newSongsCount: Int = 0) {
         self.offersAdd = offersAdd
+        self.addLabel = addLabel
         self.offersRemove = offersRemove
+        self.newSongsCount = newSongsCount
     }
 }
 
 public enum MyMusicMenuPlanner {
-    /// `memberFlags[i]` describes whether target row *i* is currently a
-    /// My Music member. Empty input (empty area / header) yields no items.
+    /// `refs[i]` is the stable ref of target row *i* (nil ⇒ identity-less
+    /// row) and `memberFlags[i]` describes whether that row is currently a
+    /// My Music member; both arrays describe the SAME rows in the same
+    /// order. Empty input (empty area / header) yields no items.
     public static func plan(
+        refs: [TrackRef?],
         memberFlags: [Bool],
         allowsAdding: Bool,
         allowsRemoving: Bool
     ) -> MyMusicMenuPlan {
+        guard refs.count == memberFlags.count, !memberFlags.isEmpty else {
+            return MyMusicMenuPlan(offersAdd: false, offersRemove: false)
+        }
+
+        // Genuinely new import set: dedupe across the batch, skip members
+        // AND identity-less rows (they cannot be imported by ref at all).
+        var seen = Set<TrackRef>()
+        var newCount = 0
+        for (index, flag) in memberFlags.enumerated() where !flag {
+            if let ref = refs[index], seen.insert(ref).inserted {
+                newCount += 1
+            }
+        }
+
         let hasMember = memberFlags.contains(true)
         let hasNonMember = memberFlags.contains(false)
+
+        if memberFlags.count == 1 {
+            let offersAdd = allowsAdding && hasNonMember
+            return MyMusicMenuPlan(
+                offersAdd: offersAdd,
+                addLabel: offersAdd ? "Add to My Music" : nil,
+                offersRemove: allowsRemoving && hasMember,
+                newSongsCount: newCount
+            )
+        }
+
+        // M6.2 multi-selection rules: the counted batch import only.
+        // No batch remove, no cascading removal, no playlist batch actions.
+        let offersAdd = allowsAdding && newCount > 0
+        let label: String? = offersAdd
+            ? "Add \(newCount) New Song\(newCount == 1 ? "" : "s") to My Music"
+            : nil
         return MyMusicMenuPlan(
-            offersAdd: allowsAdding && hasNonMember,
-            offersRemove: allowsRemoving && hasMember
+            offersAdd: offersAdd,
+            addLabel: label,
+            offersRemove: false,
+            newSongsCount: newCount
         )
+    }
+}
+
+// MARK: - Playlist destination filtering (pure, M6.2)
+
+/// Pure computation of the eligible "Add to Playlist" destinations for a
+/// delivered target set (M6.2 context menu).
+///
+/// Filtering rule: a playlist appears ONLY when it does not already contain
+/// ANY of the target TrackRefs. Membership is matched by stable TrackRef
+/// identity — two playlists can share a track, and that track must then not
+/// be offered for either. The currently viewed playlist is never its own
+/// destination (`excluding`). An empty ref set (nothing selected or
+/// identity-less targets only) yields NO destinations — the "Add to
+/// Playlist" submenu is omitted entirely rather than offering noise.
+public enum PlaylistDestinationFilter {
+    public static func eligible(
+        for refs: [TrackRef],
+        in playlists: [PlaylistRecord],
+        excluding excludedID: UUID?
+    ) -> [PlaylistRecord] {
+        guard !refs.isEmpty else { return [] }
+        let targetRefs = Set(refs)
+        return playlists.filter { record in
+            record.id != excludedID
+                && !record.trackRefs.contains(where: targetRefs.contains)
+        }
     }
 }

@@ -622,43 +622,90 @@ struct MyMusicCollectionTests {
 
     // MARK: - Context menu planning (pure menu targeting rules)
 
+    /// One fabricated stable ref for planner fixtures (identity only).
+    private func makeRef(_ path: String) -> TrackRef? {
+        TrackRef(sourceID: UUID(), relativePath: path)
+    }
+
     @Test("Menu planning: empty targets expose no items at all")
     func menuPlanRejectsEmptyTargets() {
         let plan = MyMusicMenuPlanner.plan(
-            memberFlags: [], allowsAdding: true, allowsRemoving: true
+            refs: [], memberFlags: [], allowsAdding: true, allowsRemoving: true
         )
         #expect(!plan.offersAdd, "header/empty-area clicks must not offer Add")
         #expect(!plan.offersRemove, "header/empty-area clicks must not offer Remove")
+        #expect(plan.addLabel == nil)
     }
 
     @Test("Menu planning: non-member target offers Add only, member offers Remove only")
     func menuPlanSingleTargetMembership() {
+        let ref = try! self.makeRef("Song.mp3")
         let nonMember = MyMusicMenuPlanner.plan(
-            memberFlags: [false], allowsAdding: true, allowsRemoving: true
+            refs: [ref], memberFlags: [false], allowsAdding: true, allowsRemoving: true
         )
         #expect(nonMember.offersAdd)
+        #expect(nonMember.addLabel == "Add to My Music")
         #expect(!nonMember.offersRemove)
 
         let member = MyMusicMenuPlanner.plan(
-            memberFlags: [true], allowsAdding: true, allowsRemoving: true
+            refs: [ref], memberFlags: [true], allowsAdding: true, allowsRemoving: true
         )
         #expect(!member.offersAdd, "all-member targets need no Add item")
         #expect(member.offersRemove)
+        #expect(member.addLabel == nil)
     }
 
-    @Test("Menu planning: mixed selection offers both actions")
-    func menuPlanMixedSelection() {
+    @Test("Menu planning (M6.2): mixed multi-selection offers ONLY the counted batch add")
+    func menuPlanMixedMultiSelection() {
+        let a = try! self.makeRef("A.mp3")
+        let b = try! self.makeRef("B.mp3")
+        let c = try! self.makeRef("C.mp3")
+        // A and B are new; C is already a My Music member.
         let plan = MyMusicMenuPlanner.plan(
-            memberFlags: [false, true, false], allowsAdding: true, allowsRemoving: true
+            refs: [a, b, c], memberFlags: [false, false, true],
+            allowsAdding: true, allowsRemoving: true
         )
         #expect(plan.offersAdd)
-        #expect(plan.offersRemove)
+        #expect(plan.addLabel == "Add 2 New Songs to My Music",
+                "the label reports the accurate NEW count, never the raw selection size")
+        #expect(plan.newSongsCount == 2)
+        #expect(!plan.offersRemove,
+                "M6.2: batch 'Remove from My Music' is never offered for a multi-selection")
+    }
+
+    @Test("Menu planning (M6.2): a fully-selected membership offers nothing")
+    func menuPlanAllMembersMultiSelection() {
+        let a = try! self.makeRef("A.mp3")
+        let b = try! self.makeRef("B.mp3")
+        let plan = MyMusicMenuPlanner.plan(
+            refs: [a, b], memberFlags: [true, true],
+            allowsAdding: true, allowsRemoving: true
+        )
+        #expect(!plan.offersAdd, "no misleading import action or count")
+        #expect(plan.addLabel == nil)
+        #expect(!plan.offersRemove)
+    }
+
+    @Test("Menu planning (M6.2): duplicate and identity-less rows never inflate the count")
+    func menuPlanNewCountAccuracy() {
+        let a = try! self.makeRef("A.mp3")
+        // Same ref twice + an identity-less row (nil stableRef, not importable)
+        // + a member: exactly ONE genuinely new song.
+        let plan = MyMusicMenuPlanner.plan(
+            refs: [a, a, nil, try! self.makeRef("B.mp3")],
+            memberFlags: [false, false, false, true],
+            allowsAdding: true, allowsRemoving: true
+        )
+        #expect(plan.offersAdd)
+        #expect(plan.addLabel == "Add 1 New Song to My Music")
+        #expect(plan.newSongsCount == 1)
     }
 
     @Test("Menu planning: All My Music context never offers Add")
     func menuPlanMyMusicContext() {
+        let ref = try! self.makeRef("Member.mp3")
         let plan = MyMusicMenuPlanner.plan(
-            memberFlags: [true, true], allowsAdding: false, allowsRemoving: true
+            refs: [ref], memberFlags: [true], allowsAdding: false, allowsRemoving: true
         )
         #expect(!plan.offersAdd)
         #expect(plan.offersRemove)
@@ -685,26 +732,24 @@ struct MyMusicCollectionTests {
         #expect(addOutcome == .persisted)
         #expect(fixture.collections.myMusicRefs == [aRef, bRef])
 
-        // Menu planner now offers only Remove for this target set.
-        let flags = fixture.collections.myMusicRefs.map { ref -> Bool in
-            fixture.collections.isMember(ref)
-        }
+        // M6.2 planner: this target set (multi-selection, all members) offers
+        // NOTHING — no add, no batch remove.
         let plan = MyMusicMenuPlanner.plan(
-            memberFlags: [true, true], allowsAdding: true, allowsRemoving: true
+            refs: [aRef, bRef], memberFlags: [true, true],
+            allowsAdding: true, allowsRemoving: true
         )
-        _ = flags
         #expect(!plan.offersAdd)
-        #expect(plan.offersRemove)
+        #expect(!plan.offersRemove)
 
-        // Simulate the "Remove from My Music" action (works for members AND
-        // membership-only unavailable refs; non-members are ignored).
+        // The single-target removal flows through the CONFIRMED cascade; for
+        // an unavailable (membership-only) ghost ref it works identically.
         let unavailableRef = try #require(TrackRef(sourceID: fixture.sourceID, relativePath: "Ghost.wav"))
-        let removeOutcome = fixture.collections.removeFromMyMusic(
-            refs: [aRef, unavailableRef]
+        let removeOutcome = fixture.collections.removeFromMyMusicEverywhere(
+            refs: [aRef, unavailableRef, bRef]
         )
         #expect(removeOutcome == .persisted)
-        #expect(fixture.collections.myMusicRefs == [bRef])
-        #expect(fixture.store?.document.myMusic == [bRef],
+        #expect(fixture.collections.myMusicRefs.isEmpty)
+        #expect(fixture.store?.document.myMusic == [],
                 "membership change persisted atomically")
     }
 }

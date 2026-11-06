@@ -19,6 +19,11 @@ import Foundation
 ///   deleted.
 /// - Store == nil (session-only mode, as in M4/callback tests): membership
 ///   lives purely in memory and mutations report `.appliedSessionOnly`.
+/// - **M6.2 confirmed cascade**: the user-facing "Remove from My Music"
+///   action (ALWAYS behind a confirmation dialog) removes membership AND
+///   every containing playlist's entries in ONE shared-document mutation
+///   (`removeFromMyMusicEverywhere`). The membership-only removal stays
+///   an internal/existing-API primitive without a menu path.
 /// - **No misleading saves**: read-only mode never applies the change at all
 ///   (store contract); an explicit write failure reports through
 ///   `persistenceFailureMessage` and is reflected by `.notPersisted`.
@@ -73,6 +78,17 @@ public final class CollectionsViewModel: ObservableObject {
     public init(store: BentoLibraryStore?) {
         self.store = store
     }
+
+    // MARK: - M6.2: playlist-layer coupling (cascading removal)
+
+    /// M6.2: the shared playlist owner — `AppModel` wires this to the SAME
+    /// `PlaylistsViewModel` that shares this VM's store. Used ONLY for (a)
+    /// refreshing the playlist observers after a confirmed cascading removal
+    /// applied playlist changes INSIDE this VM's own store mutation and (b)
+    /// session-only removals across the session playlists. Weak by design —
+    /// no reference cycle. Optional: bare fixtures (neither wearing the
+    /// coupling) degrade the cascade to the membership-only removal.
+    public weak var playlists: PlaylistsViewModel?
 
     // MARK: - Queries (read-through, no duplication)
 
@@ -133,6 +149,93 @@ public final class CollectionsViewModel: ObservableObject {
     @discardableResult
     public func removeFromMyMusic(refs: [TrackRef]) -> MutationOutcome {
         perform(.remove(refs))
+    }
+
+    // MARK: - M6.2: confirmed cascading removal
+
+    /// M6.2 confirmed removal: takes references out of My Music AND out of
+    /// every playlist that contains them — in ONE `store.mutate` operation.
+    /// The UI must ALWAYS run this behind its confirmation dialog (the
+    /// dialog explains the playlist cascade); the plain membership-only
+    /// `removeFromMyMusic` has no context-menu path anymore.
+    ///
+    /// Store mode semantics:
+    /// - ONE document mutation carries the removal on BOTH sides of the
+    ///   authoritative-library relationship; there is never an observable
+    ///   persisted state where playlist entries outlive their My Music
+    ///   membership (the M6.1 transitional exception is closed here).
+    /// - Playlist IDs, names, creation dates and relative entry order are
+    ///   preserved; non-related playlists and tracks are untouched.
+    /// - Unrelated references (including currently unavailable members) stay
+    ///   exactly where they are. Nothing beside the given refs is removed.
+    /// - Original audio files are never touched; the source registration is
+    ///   also untouched (membership ≠ source management).
+    ///
+    /// Session-only mode: membership and all session playlists change
+    /// together in memory (`.appliedSessionOnly`). Read-only safe mode
+    /// applies NOTHING (store contract) and reports `.notPersisted` with the
+    /// read-only explanation; an explicit save failure keeps the applied
+    /// in-memory state visible AND says honestly that it was not saved.
+    @discardableResult
+    public func removeFromMyMusicEverywhere(refs: [TrackRef]) -> MutationOutcome {
+        let removed = Set(refs)
+        guard !removed.isEmpty else { return .unchanged }
+
+        guard let store else {
+            // Session-only mode: the membership and all session playlists
+            // change together in one memory step (nothing to persist).
+            let membership = perform(.remove(refs))
+            let playlistChanged = playlists?.removeRefsFromSessionPlaylists(refs) ?? false
+            switch (membership, playlistChanged) {
+            case (.unchanged, false):
+                return .unchanged
+            default:
+                return .appliedSessionOnly
+            }
+        }
+
+        // No-op guard BEFORE the mutation: no target ref is a member
+        // anywhere (neither in My Music nor in any playlist) — nothing to
+        // change, no write, no observer churn.
+        let musicHolds = store.document.myMusic.contains { removed.contains($0) }
+        let playlistsHold = store.document.playlists.contains { record in
+            record.trackRefs.contains { removed.contains($0) }
+        }
+        guard musicHolds || playlistsHold else { return .unchanged }
+
+        // THE one mutation: My Music membership and every containing
+        // playlist's entries are removed together — partial persistence of
+        // only one side of the relationship is impossible by construction.
+        let outcome = store.mutate { document in
+            document.myMusic.removeAll { removed.contains($0) }
+            for index in document.playlists.indices {
+                document.playlists[index].trackRefs.removeAll { removed.contains($0) }
+            }
+        }
+        switch outcome {
+        case .saved, .savedWithoutBackup:
+            membershipVersion += 1
+            persistenceFailureMessage = nil
+            // The document playlist records changed inside THIS mutation —
+            // the playlist layer needs the observer refresh only.
+            playlists?.noteExternalPlaylistMembershipChange()
+            return .persisted
+
+        case .skippedReadOnly:
+            // Store contract: nothing applied in memory, nothing on disk.
+            persistenceFailureMessage = Self.readOnlyFailureMessage
+            return .notPersisted(reason: "persistence is in read-only safe mode")
+
+        case .failed(let reason):
+            // The store's working copy already carries BOTH removals, so
+            // the session state is live — but we say honestly that it was
+            // not saved to disk and may be lost on quit.
+            membershipVersion += 1
+            playlists?.noteExternalPlaylistMembershipChange()
+            persistenceFailureMessage =
+                "Your collection changed, but saving failed (\(reason)). The change may be lost when bentō quits."
+            return .notPersisted(reason: reason)
+        }
     }
 
     // MARK: - M6.1: Playlist-layer import hooks

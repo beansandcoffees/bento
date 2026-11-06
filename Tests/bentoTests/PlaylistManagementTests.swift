@@ -442,22 +442,23 @@ struct PlaylistManagementTests {
                 "one stable TrackRef, one My Music membership, two playlists")
     }
 
-    @Test("M6.1 transitional exception: removing from My Music keeps the playlist entry")
-    func removeFromMyMusicKeepsPlaylistEntry() async throws {
-        let fixture = try await makeLibrary(["A Song.wav"], label: "pl-transition")
+    @Test("M6.2 confirmed cascade: removing from My Music removes the playlist entries")
+    func removeFromMyMusicCascadesIntoPlaylists() async throws {
+        let fixture = try await makeLibrary(["A Song.wav"], label: "pl-cascade")
         defer { cleanup(fixture) }
 
-        let id = try #require(fixture.playlists.createPlaylist(named: "Transition").playlistID)
+        let id = try #require(fixture.playlists.createPlaylist(named: "Cascade").playlistID)
         _ = fixture.playlists.addTracks([try fixture.track(named: "A Song.wav")], to: id)
 
-        // Never silently delete playlist memberships in M6.1: the removal
-        // affects ONLY the My Music collection.
-        #expect(fixture.collections.removeFromMyMusic(
-            [try fixture.track(named: "A Song.wav")]) == .persisted)
+        // The CONFIRMED removal removes the membership AND every containing
+        // playlist's entry in one step (M6.2 cascade).
+        #expect(fixture.collections.removeFromMyMusicEverywhere(
+            refs: [try fixture.track(named: "A Song.wav").stableRef!]
+        ) == .persisted)
         let refA = try fixture.track(named: "A Song.wav").stableRef!
         #expect(fixture.collections.myMusicRefs.isEmpty)
-        #expect(fixture.playlists.trackRefs(of: id) == [refA],
-                "no cascade in M6.1 — the confirmation flow arrives with M6.2")
+        #expect(fixture.playlists.trackRefs(of: id).isEmpty,
+                "M6.2: confirmed removal cascades into the containing playlist")
         #expect(FileManager.default.fileExists(
             atPath: fixture.root.appendingPathComponent("A Song.wav").path))
 
@@ -465,8 +466,8 @@ struct PlaylistManagementTests {
         let reloaded = try BentoLibraryStore(directory: fixture.storeDirectory)
         #expect(reloaded.load() == .loaded)
         #expect(reloaded.document.myMusic.isEmpty,
-                "a stale playlist reference must not re-import removed membership")
-        #expect(reloaded.document.playlists.first?.trackRefs == [refA])
+                "a removed track must not reimport removed membership")
+        #expect(reloaded.document.playlists.first?.trackRefs.isEmpty == true)
     }
 
     @Test("Read-only store: playlist auto-import is refused and on-disk data stays untouched")
