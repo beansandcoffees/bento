@@ -73,9 +73,11 @@ struct ContentView: View {
         }
         .frame(minWidth: 860, minHeight: 480)
         .onAppear {
-            // Seeded start (restart): first registered source, else All My
-            // Music. Sources are restored synchronously before this point
-            // (single `AppModel`), so every window reconciles idempotently.
+            // M6.3 seeded start (restart): ALL MY MUSIC is the default
+            // destination on every fresh launch — even when sources are
+            // restored (they stay collapsed in the sidebar). Sources are
+            // restored synchronously before this point (single `AppModel`),
+            // so every window reconciles idempotently.
             app.navigation.reconcile(with: library.sources)
         }
         .onChange(of: library.sources) { oldSources, newSources in

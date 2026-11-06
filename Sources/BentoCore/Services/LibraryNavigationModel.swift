@@ -20,11 +20,28 @@ public enum SidebarSelection: Hashable, Sendable {
 
     // MARK: - Pure routing rules (unit-testable without UI)
 
-    /// Destination used on application start: the first registered source,
-    /// or "All My Music" when no source is registered. Phase 2 does not
-    /// persist the last selection (deliberate product decision).
+    /// Destination used on application start (M6.3): ALWAYS "All My Music" —
+    /// the curated collection is the navigational center of bentō, and the
+    /// collapsed Music Sources section keeps registered sources reachable
+    /// instead of grabbing the right-hand content area. The parameter is
+    /// deliberately retained (readable call sites; the rule is
+    /// source-count-independent). Phase 2 does not persist the last
+    /// selection (deliberate product decision — now reinforced by M6.3:
+    /// every fresh launch lands on All My Music again).
     public static func initialSelection(for sources: [MusicSource]) -> SidebarSelection {
-        if let first = sources.first {
+        _ = sources
+        return .myMusic
+    }
+
+    /// In-session fallback destination when the CURRENT selection must be
+    /// replaced (explicit removal of the selected source, defensive stale
+    /// repair): the first remaining registered source wins, else "All My
+    /// Music". This is deliberately DIFFERENT from `initialSelection` —
+    /// M6.3 changes the LAUNCH rule only and preserves the M5 removal /
+    /// repair behavior so the user is never redirected away from the
+    /// remaining library when a source disappears mid-session.
+    static func fallbackSelection(for remainingSources: [MusicSource]) -> SidebarSelection {
+        if let first = remainingSources.first {
             return .source(first.id)
         }
         return .myMusic
@@ -41,7 +58,7 @@ public enum SidebarSelection: Hashable, Sendable {
         remainingSources: [MusicSource]
     ) -> SidebarSelection {
         if case .source(let selectedID) = previous, selectedID == removedID {
-            return initialSelection(for: remainingSources)
+            return fallbackSelection(for: remainingSources)
         }
         return previous
     }
@@ -68,8 +85,8 @@ public enum SidebarSelection: Hashable, Sendable {
 ///   keeps the first-add transition out of stale "All My Music").
 /// - Removing the selected source falls back via
 ///   `SidebarSelection.selection(afterRemoving:from:remainingSources:)`.
-/// - Startup leaves the choice to `reconcile(with:)`: first source, else
-///   "All My Music".
+/// - Startup leaves the choice to `reconcile(with:)`: M6.3 always seeds
+///   "All My Music" (registered sources stay collapsed in the sidebar).
 ///
 /// Note: `@Published` here, no `@State` — the installed Command Line Tools
 /// lack the `SwiftUIMacros` plugin required by `@State` in the macOS 27 SDK.
@@ -90,13 +107,17 @@ public final class LibraryNavigationModel: ObservableObject {
 
     /// Fixes an invalid/absent selection after the source set changed
     /// (restart, defensive repairs). A valid selection is preserved.
+    /// A MISSING selection is seeded with the M6.3 launch destination
+    /// ("All My Music") even when sources are registered — the sidebar no
+    /// longer auto-navigates to the first source on a fresh start. A STALE
+    /// selection keeps the M5 repair rule (first remaining source).
     public func reconcile(with sources: [MusicSource]) {
         guard let current = selection else {
             selection = SidebarSelection.initialSelection(for: sources)
             return
         }
         if !current.isValid(for: sources) {
-            selection = SidebarSelection.initialSelection(for: sources)
+            selection = SidebarSelection.fallbackSelection(for: sources)
         }
     }
 
@@ -122,7 +143,7 @@ public final class LibraryNavigationModel: ObservableObject {
     /// touches no persistence; it only routes the sidebar destination.
     public func handleSourceRemoval(_ removedID: UUID, remainingSources: [MusicSource]) {
         guard let current = selection else {
-            selection = SidebarSelection.initialSelection(for: remainingSources)
+            selection = SidebarSelection.fallbackSelection(for: remainingSources)
             return
         }
         selection = SidebarSelection.selection(

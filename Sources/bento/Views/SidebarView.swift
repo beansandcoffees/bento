@@ -31,6 +31,13 @@ import BentoCore
 ///
 /// Source management logic is untouched — all actions delegate to the
 /// existing `MusicLibraryViewModel`.
+///
+/// M6.3: the Music Sources section is collapsible (native disclosure
+/// chevron, collapsed on every fresh launch). Its toggle is purely
+/// visible-state: the registered sources, their scans and the ONE
+/// navigation selection are never touched, so a selected source keeps its
+/// content even while its row is hidden. All My Music and the Playlists
+/// section stay visible at all times.
 struct SidebarView: View {
     @ObservedObject var viewModel: MusicLibraryViewModel
     @ObservedObject var navigation: LibraryNavigationModel
@@ -42,6 +49,9 @@ struct SidebarView: View {
     @StateObject private var naming = PlaylistNamingState()
     /// Pending deletion shown in the confirmation dialog.
     @StateObject private var deletion = PlaylistDeletionState()
+    /// M6.3: session-scoped disclosure state of the Music Sources section
+    /// (COLLAPSED on every fresh launch; see `SourcesDisclosureState`).
+    @StateObject private var sourcesDisclosure = SourcesDisclosureState()
 
     var body: some View {
         ScrollView(showsIndicators: true) {
@@ -82,28 +92,39 @@ struct SidebarView: View {
 
     // MARK: - Section A: Music Sources
 
+    /// M6.3: the source ROWS are collapsible (disclosure chevron in the
+    /// header, collapsed by default). The toggle ONLY changes this section's
+    /// visibility — the authoritative navigation selection lives in
+    /// `LibraryNavigationModel` and is untouched, so a selected source keeps
+    /// its content view (and identity highlight after re-expanding) even
+    /// while the rows are hidden. The ＋ button stays in the header so
+    /// source registration remains discoverable while collapsed.
     private var sourcesSection: some View {
         VStack(alignment: .leading, spacing: 4) {
             sectionHeader(
                 title: "Music Sources",
-                trailing: AnyView(addSourceButton)
+                trailing: AnyView(addSourceButton),
+                isDisclosed: sourcesDisclosure.isExpanded,
+                onToggleDisclosure: { sourcesDisclosure.toggle() }
             )
 
-            VStack(alignment: .leading, spacing: 2) {
-                ForEach(viewModel.sources) { source in
-                    SidebarSourceRow(
-                        source: source,
-                        scanState: viewModel.scanStates[source.id] ?? .idle,
-                        isSelected: navigation.selection == .source(source.id),
-                        onRescan: { viewModel.rescan(sourceID: source.id) },
-                        onCancelScan: { viewModel.cancelScan(sourceID: source.id) },
-                        onRemove: { viewModel.removeSource(id: source.id) }
-                    ) {
-                        navigation.select(.source(source.id))
+            if sourcesDisclosure.isExpanded {
+                VStack(alignment: .leading, spacing: 2) {
+                    ForEach(viewModel.sources) { source in
+                        SidebarSourceRow(
+                            source: source,
+                            scanState: viewModel.scanStates[source.id] ?? .idle,
+                            isSelected: navigation.selection == .source(source.id),
+                            onRescan: { viewModel.rescan(sourceID: source.id) },
+                            onCancelScan: { viewModel.cancelScan(sourceID: source.id) },
+                            onRemove: { viewModel.removeSource(id: source.id) }
+                        ) {
+                            navigation.select(.source(source.id))
+                        }
                     }
                 }
+                .padding(.horizontal, 8)
             }
-            .padding(.horizontal, 8)
         }
         .padding(.bottom, 8)
     }
@@ -221,8 +242,39 @@ struct SidebarView: View {
         )
     }
 
-    private func sectionHeader(title: String, trailing: AnyView?) -> some View {
+    /// Section heading. M6.3: when `onToggleDisclosure` is given, a native
+    /// disclosure chevron (Finder/NSOutlineView style: `chevron.right` ⇄
+    /// `chevron.down`) is rendered BEFORE the title and toggles the section
+    /// rows — the click target is ONLY the chevron button, never the whole
+    /// header row (the trailing control must not be nested in a tappable
+    /// ancestor). Sections without a disclosure (My Music, Playlists) are
+    /// rendered unchanged.
+    private func sectionHeader(
+        title: String,
+        trailing: AnyView?,
+        isDisclosed: Bool? = nil,
+        onToggleDisclosure: (() -> Void)? = nil
+    ) -> some View {
         HStack(spacing: 6) {
+            if let onToggleDisclosure {
+                Button(action: onToggleDisclosure) {
+                    Image(systemName: isDisclosed == true
+                        ? "chevron.down"
+                        : "chevron.right")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 14, height: 16)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless)
+                .help(isDisclosed == true
+                    ? "Hide Music Sources"
+                    : "Show Music Sources")
+                .accessibilityLabel(isDisclosed == true
+                    ? "Collapse Music Sources"
+                    : "Expand Music Sources")
+                .padding(.leading, 4)
+            }
             Text(title.uppercased())
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.secondary)
@@ -327,6 +379,31 @@ struct SidebarSourceRow: View {
                 .font(.caption2)
                 .foregroundStyle(.secondary)
         }
+    }
+}
+
+// MARK: - Music Sources disclosure state (M6.3)
+
+/// Session-scoped collapse state of the "Music Sources" sidebar section.
+/// COLLAPSED (`isExpanded == false`) on EVERY fresh launch — the M6.3
+/// product rule: All My Music is the navigation center; sources stay
+/// registered/scanable and are only hidden from the sidebar. Deliberately
+/// NOT persisted (no new setting) and NOT derived from other state: a pure
+/// minimal launch-time `false` seed. Toggling must never touch source
+/// registration, scans or the navigation selection (it lives entirely in
+/// this store beside the view).
+///
+/// Toolchain note: an ObservableObject store instead of `@State` — the
+/// installed Command Line Tools lack the `SwiftUIMacros` plugin (same
+/// pattern as the sidebar dialog states above).
+internal final class SourcesDisclosureState: ObservableObject {
+    @Published var isExpanded = false
+
+    /// Expands ⇄ collapses the source rows. Collapsing hides ONLY the rows:
+    /// a selected source keeps its content view, playback and registration.
+    @MainActor
+    func toggle() {
+        isExpanded.toggle()
     }
 }
 
