@@ -88,8 +88,9 @@ public enum SidebarSelection: Hashable, Sendable {
 /// - Startup leaves the choice to `reconcile(with:)`: M6.3 always seeds
 ///   "All My Music" (registered sources stay collapsed in the sidebar).
 ///
-/// Note: `@Published` here, no `@State` — the installed Command Line Tools
-/// lack the `SwiftUIMacros` plugin required by `@State` in the macOS 27 SDK.
+/// Note: `@Published` here, no `@State`. The pattern is kept unchanged in
+/// the Technical Cleanup; the historical note about Command Line Tools
+/// lacking the `SwiftUIMacros` plugin is obsolete.
 @MainActor
 public final class LibraryNavigationModel: ObservableObject {
     @Published public private(set) var selection: SidebarSelection?

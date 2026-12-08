@@ -75,7 +75,8 @@ or deletes source music.
 
 ## Build & Launch
 
-Requires Command Line Tools only (no Xcode needed).
+Requires Command Line Tools or full Xcode (no Xcode requirement is encoded in
+the scripts).
 
 ```bash
 # Build Universal Binary (arm64 + x86_64), bundle, sign and launch
@@ -96,32 +97,30 @@ plutil -lint build/bento.app/Contents/Info.plist  # → OK
 codesign --verify --strict --verbose=1 build/bento.app
 ```
 
+Toolchain note (Technical Cleanup): the x86_64 build pass can emit a linker
+warning. The warning is accepted for this cleanup; its cause is deliberately
+left unverified here and no build behavior was changed. Both architectures
+(arm64 and x86_64) remain supported and the deployment target stays
+macOS 14.0.
+
 ## Tests (Swift Testing)
 
 This project uses **Swift Testing** (`Testing.framework`), not XCTest, because
-XCTest's runtime is bundled with full Xcode rather than Command Line Tools.
+XCTest's runtime is bundled with full Xcode rather than the standalone
+Command Line Tools.
 
-**Reliable, verified procedure (M5 Phase 6, CLT 27.0 / Swift 6.4):** load the
-Testing macro plugin explicitly from the command line. Repeated runs of the
-FULL suite (206 tests in 25 suites) pass reliably this way, while plain
-`swift test`
-intermittently fails to load the `TestingMacros` plugin ("plugin for module
-'TestingMacros' not found") — the same flaky in-process mechanism that earlier
-motivated manifest-level workarounds. The toolchain path is deliberately NOT
-encoded in `Package.swift`: an absolute path in the manifest would break
-portability between machines (CLT vs. full Xcode) and toolchain versions.
+**Verified baseline (Technical Cleanup): 216 tests in 26 suites**, run with
+the current, reliable command:
 
 ```bash
-swift test \
-  --disable-xctest --enable-swift-testing \
-  -Xswiftc -load-plugin-library \
-  -Xswiftc /Library/Developer/CommandLineTools/usr/lib/swift/host/plugins/testing/libTestingMacros.dylib
+swift test --disable-xctest --enable-swift-testing
 ```
 
-Plain `swift test` (no flags) is still accepted — it passes in many invocations
-and is a quick smoke check, but treat a hard compile failure above as the known
-flake, not a code regression, and re-run with the command above before
-triaging.
+The former guidance to load the `TestingMacros` plugin library explicitly
+(`-Xswiftc -load-plugin-library … /…/libTestingMacros.dylib`) is obsolete;
+the plain flag command above passes the full suite and is the single
+documented invocation. Consistent with that, no toolchain path is encoded in
+`Package.swift` (portability between machines and toolchain versions).
 
 Note: if a compile with interleaved errors occurs, delete `.build/out` once
 before re-running; `-j 1` is another stable fallback.
@@ -149,12 +148,6 @@ referencing the same TrackRef, the confirmed cascading removal behind its
 dialog state, preservation of offline/missing/retired-source references,
 no re-import of intentionally removed tracks, the M6.3 start destination
 and source-disclosure rules, and the per-source cancellation count.
-
-Note: `swift test` without the flags above can intermittently fail to load
-the `TestingMacros` plugin (a flaky in-process mechanism); the command above
-loads the plugin library explicitly and is the reliable invocation. If a
-compile with interleaved errors occurs, delete `.build/out` once before
-re-running; `-j 1` is another stable fallback.
 
 ## Architecture (M2–M6)
 
@@ -220,7 +213,9 @@ All My Music, playlists), the right-hand native `Table` in `TrackListView`
 (double-click via the `TableViewInteractionBridge`, context menus via the
 native `.contextMenu(forSelectionType:menu:)`), and the compact full-width
 `PlayerBarView` as the only player UI. With zero registered sources the
-window shows the full `EmptyStateView` instead. Artwork flows
+normal window layout remains (M6.4): the sidebar keeps "All My Music" and
+every playlist reachable, and the content area surfaces the small
+empty-state message of the current destination. Artwork flows
 `TrackArtworkLoader` (AVFoundation + ImageIO, off-main, bounded thumbnails)
 → `NowPlayingArtworkStore` (@MainActor, session-token invalidation, small
 in-memory cache) → the player bar.

@@ -27,9 +27,9 @@ import BentoCore
 ///   size (860 × 480 minimum); the seek slider expands with the available
 ///   horizontal space.
 ///
-/// Note: `@StateObject`-backed stores are used instead of `@State` because
-/// the installed Command Line Tools lack the `SwiftUIMacros` plugin that
-/// `@State` requires in the macOS 27 SDK.
+/// Note: `@StateObject`-backed stores are used instead of `@State`. The
+/// pattern is kept unchanged in the Technical Cleanup; the historical note
+/// about Command Line Tools lacking the `SwiftUIMacros` plugin is obsolete.
 struct PlayerBarView: View {
     @ObservedObject var viewModel: PlaybackViewModel
     @StateObject private var artworkStore: NowPlayingArtworkStore

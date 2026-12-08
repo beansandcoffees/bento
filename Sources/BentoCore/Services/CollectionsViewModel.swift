@@ -179,14 +179,14 @@ public final class CollectionsViewModel: ObservableObject {
         of removedSourceID: UUID,
         persistedOutcome: BentoLibraryStore.SaveResult?
     ) -> Bool {
-        guard let store else {
+        guard store != nil else {
             // Session-only mode: clean the in-memory membership and the
             // session playlists of that source (nothing to persist).
             let before = sessionMembership.count
             sessionMembership.removeAll { $0.sourceID == removedSourceID }
             let changed = sessionMembership.count != before
             if changed { membershipVersion += 1 }
-            playlists?.removeSessionReferences(fromSource: removedSourceID)
+            _ = playlists?.removeSessionReferences(fromSource: removedSourceID)
             return changed
         }
 

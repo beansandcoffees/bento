@@ -1,5 +1,4 @@
 import SwiftUI
-import BentoCore
 
 /// App confined status of the very first persistence boot path (M5 Phase 6).
 ///

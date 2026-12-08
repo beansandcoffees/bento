@@ -556,8 +556,9 @@ struct LibraryView: View {
 ///   an icon, and both stay separate from row selection highlighting.
 ///
 /// Note: selection is stored via a small `@StateObject` holder instead of
-/// `@State` because the installed Command Line Tools lack the
-/// `SwiftUIMacros` plugin that `@State` requires in the macOS 27 SDK.
+/// `@State`. The pattern is kept unchanged in the Technical Cleanup; the
+/// historical note about Command Line Tools lacking the `SwiftUIMacros`
+/// plugin is obsolete.
 struct TrackListView<Row: TrackDisplayRow>: View {
     let rows: [Row]
     /// Playback trigger for the double-click path.
