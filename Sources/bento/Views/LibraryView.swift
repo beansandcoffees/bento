@@ -101,9 +101,10 @@ struct LibraryView: View {
             }
             Spacer(minLength: 0)
         }
-        .padding(.horizontal, 16)
+        .padding(.leading, 24)
+        .padding(.trailing, 16)
         .padding(.top, 12)
-        .padding(.bottom, 8)
+        .padding(.bottom, 12)
     }
 
     private var headerTitle: String {
@@ -617,10 +618,6 @@ struct TrackListView<Row: TrackDisplayRow>: View {
     }
 
     @StateObject private var selection = TableRowSelection()
-    /// Live metrics of the underlying NSTableView (published by the
-    /// surface styler); aligns the decorative rule rhythm below the last
-    /// row with the real row grid.
-    @StateObject private var tableMetrics = M7TableMetrics()
 
     var body: some View {
         // M7 iterations 2/3: the native table blends into the themed
@@ -634,13 +631,13 @@ struct TrackListView<Row: TrackDisplayRow>: View {
             set: { selection.id = $0 }
         )) {
             TableColumn("") { row in
-                surfacedCell(row) {
+                surfacedCell(row, alignment: .center) {
                     playingIndicator(for: row)
                 }
             }
             .width(26)
             TableColumn("") { row in
-                surfacedCell(row) {
+                surfacedCell(row, alignment: .center) {
                     statusIndicator(for: row)
                 }
             }
@@ -714,12 +711,10 @@ struct TrackListView<Row: TrackDisplayRow>: View {
             playDoubleClickedRow(selectedIDs)
         })
         // Blend the native table surface into the themed panel
-        // (background/bands/selection paint/row-height styling) and draw
-        // the decorative rule rhythm below the last row, aligned with the
-        // real row grid via the published table metrics.
+        // (background/bands/selection paint/row-height styling). The row
+        // selection fill is painted on the row-view layer by the styler.
         .scrollContentBackground(.hidden)
-        .background(M7TableSurfaceStyler(metrics: tableMetrics))
-        .overlay { decorativeRules }
+        .background(M7TableSurfaceStyler())
         .overlay {
             if rows.isEmpty {
                 ContentUnavailableView(
@@ -734,87 +729,44 @@ struct TrackListView<Row: TrackDisplayRow>: View {
     // MARK: - Row surface (M7 iterations 3/4)
 
     /// Uniform surface for ONE table cell: fills the full cell area and
-    /// forces the row pitch, so the selection band and the row rule span
-    /// the whole row continuously across all columns.
+    /// forces the row pitch, so the rows render at the documented density.
     ///
     /// M7 iteration 4 (screenshot evidence): SwiftUI `Table` derives the
     /// ACTUAL row height from the cell content and overrides the configured
     /// AppKit `rowHeight` — after the vertical cell padding was removed the
-    /// rows rendered compressed (≈ 17 pt) while the decorative rules below
-    /// followed the 42 pt pitch. The cell surface therefore carries the
-    /// authoritative `minHeight: M7Layout.tableRowPitch`, making the
-    /// rendered row height AND its spacing exactly the 42 pt target pitch
-    /// that the decorative rhythm below the last row uses.
+    /// rows rendered compressed (≈ 17 pt). The cell surface therefore
+    /// carries the authoritative `minHeight: M7Layout.tableRowPitch`,
+    /// making the rendered row height AND its spacing at least the 42 pt
+    /// target pitch.
     ///
-    /// - Selection: the shared subtle Vermilion fill (same color as the
-    ///   sidebar pill) whenever the row id is in the NATIVE selection set —
-    ///   click, multi-select (⌘/⇧), keyboard navigation and context menus
-    ///   keep working through the native selection binding. Normal
-    ///   Light/Dark foreground text stays readable on the fill; the band is
-    ///   ONE continuous strip across the full visible row (intercell
-    ///   spacing is 0 — see the styler), covering the row's full height.
-    ///   Selection, pointer hover and the playback indicator stay
-    ///   independent; the row height and rules do not change with
-    ///   selection or focus.
-    /// - Rule: a subtle horizontal hairline at the cell's bottom edge —
-    ///   i.e. at the ACTUAL rendered row geometry — drawn ABOVE the
-    ///   selection fill, stable before/after selection and focus changes
-    ///   (no native grid involvement).
+    /// - Selection: the visible Vermilion fill is painted on the ROW VIEW
+    ///   layer by the surface styler (full rendered row height, exactly the
+    ///   same row boundaries as the row rules). The selection STATE stays
+    ///   native — click, multi-select (⌘/⇧), keyboard navigation and
+    ///   context menus keep working through the native selection binding.
+    ///   The cell itself stays transparent, so the row layer fill shows
+    ///   through unchanged.
+    /// - Rule: painted on the ROW VIEW's layer by the styler (full table
+    ///   width, at the exact row boundary, omitted beneath the last track).
+    ///   Per-cell rules would stop short of the right edge whenever the
+    ///   last column does not stretch to the table width (observed after
+    ///   view switches), so they are not drawn here. The native row
+    ///   separator (a shorter, inset line slightly above the real row
+    ///   boundary) is switched off at its source here.
     private func surfacedCell<Content: View>(
         _ row: Row,
+        alignment: HorizontalAlignment = .leading,
         @ViewBuilder content: () -> Content
     ) -> some View {
         content()
             .frame(
                 maxWidth: .infinity,
                 minHeight: M7Layout.tableRowPitch,
-                alignment: .leading
+                alignment: Alignment(horizontal: alignment, vertical: .center)
             )
-            .background(
-                Rectangle()
-                    .fill(selection.id.contains(row.id)
-                        ? AnyShapeStyle(M7Color.selectionFill)
-                        : AnyShapeStyle(.clear))
-            )
-            .overlay(alignment: .bottom) {
-                Rectangle()
-                    .fill(M7Color.rowSeparator)
-                    .frame(height: 1)
-                    .allowsHitTesting(false)
-            }
-    }
-
-    /// Decorative rule rhythm in the UNUSED space below the last track:
-    /// the same 1 pt rule every `M7Layout.tableRowPitch` points, continuing
-    /// the row grid with NO fake rows (pure decoration, no hit targets).
-    /// Only rendered while the content is SHORTER than the viewport — with
-    /// overflowing content the grid coordinate would not match the scrolled
-    /// state, so nothing is drawn. Static SwiftUI drawing: unaffected by
-    /// selection and focus. The rhythm uses the SAME enforced pitch as the
-    /// real rows and starts exactly at the last real row's bottom edge
-    /// (header height from the live table metrics).
-    private var decorativeRules: some View {
-        GeometryReader { geo in
-            let firstRuleY = tableMetrics.headerHeight
-                + CGFloat(rows.count) * M7Layout.tableRowPitch
-            let lineCount = firstRuleY < geo.size.height
-                ? Int((geo.size.height - firstRuleY) / M7Layout.tableRowPitch) + 1
-                : 0
-            VStack(alignment: .leading, spacing: 0) {
-                Color.clear.frame(height: firstRuleY)
-                ForEach(0 ..< lineCount, id: \.self) { index in
-                    Rectangle()
-                        .fill(M7Color.rowSeparator)
-                        .frame(height: 1)
-                    if index < lineCount - 1 {
-                        Color.clear.frame(height: M7Layout.tableRowPitch - 1)
-                    }
-                }
-            }
-            .frame(width: geo.size.width, height: geo.size.height, alignment: .top)
-            .clipped()
-            .allowsHitTesting(false)
-        }
+            // The native row separator is switched off at the source; the
+            // visible rule comes from the row-layer hairline (see above).
+            .listRowSeparator(.hidden)
     }
 
     /// Double-click-to-play via the native Table `primaryAction`. SwiftUI

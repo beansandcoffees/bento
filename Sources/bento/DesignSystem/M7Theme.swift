@@ -175,6 +175,29 @@ extension M7Color {
     /// Selected table text stays in the normal Light/Dark foreground.
     static let selectionFill = Color(hex: 0xD36B3D).opacity(0.22)
 
+    /// The same fill as an AppKit color, for the row-view layer painting
+    /// (the SwiftUI `Color`→`NSColor` conversion is not reliably lossless
+    /// for opacity, so the AppKit value is derived from the same hex).
+    static let selectionFillCG = NSColor(
+        srgbRed: CGFloat((0xD36B3D >> 16) & 0xFF) / 255,
+        green: CGFloat((0xD36B3D >> 8) & 0xFF) / 255,
+        blue: CGFloat(0xD36B3D & 0xFF) / 255,
+        alpha: 0.22
+    )
+
+    /// The library card surface ("Foreground": #F8F6F1 / #43423E) as an
+    /// AppKit color, for the opaque sticky table header. Resolves the
+    /// active appearance; the same hex values as `M7Color.surface`.
+    static let surfaceCG = NSColor(name: nil) { appearance in
+        let dark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        return NSColor(
+            srgbRed: CGFloat((dark ? 0x43423E : 0xF8F6F1) >> 16 & 0xFF) / 255,
+            green: CGFloat((dark ? 0x43423E : 0xF8F6F1) >> 8 & 0xFF) / 255,
+            blue: CGFloat((dark ? 0x43423E : 0xF8F6F1) & 0xFF) / 255,
+            alpha: 1
+        )
+    }
+
     /// Subtle table row rule: 10 % of the Font & symbols color (Light Warm
     /// Graphite / Dark Mate Ivory). Drawn by SWIFTUI (cell rules + the
     /// decorative pattern below the last row) instead of the native table
@@ -183,6 +206,19 @@ extension M7Color {
         light: Color(hex: 0x302F2B).opacity(0.1),
         dark: Color(hex: 0xFBFAF6).opacity(0.1)
     )
+
+    /// The same row rule as an AppKit color for the row-layer hairline
+    /// (dynamic by active appearance; same values as `rowSeparator`).
+    public static let rowSeparatorCG = NSColor(name: nil) { appearance in
+        let dark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        let base: UInt32 = dark ? 0xFBFAF6 : 0x302F2B
+        return NSColor(
+            srgbRed: CGFloat((base >> 16) & 0xFF) / 255,
+            green: CGFloat((base >> 8) & 0xFF) / 255,
+            blue: CGFloat(base & 0xFF) / 255,
+            alpha: 0.1
+        )
+    }
 }
 
 // MARK: - M7 iteration 4: shared layout reference
@@ -216,6 +252,11 @@ enum M7Layout {
     /// overrides AppKit's `rowHeight` — this value is the one true pitch
     /// used by the cells AND the decorative rule rhythm below the last row.
     static let tableRowPitch: CGFloat = 42
+
+    /// Sticky header band height: approximately one track row (the rows
+    /// render at ~50 pt; the header band matches that rhythm so the header
+    /// reads as its own row above the list).
+    static let tableHeaderHeight: CGFloat = 50
 
     /// M7 final: wordmark width in the sidebar footer (raised from the
     /// documented 62 px starting width per product decision; the SVG
