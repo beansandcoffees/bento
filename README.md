@@ -210,8 +210,11 @@ deleted implicitly.
 
 Playback presentation: the main window shows `SidebarView` (sources,
 All My Music, playlists), the right-hand native `Table` in `TrackListView`
-(double-click via the `TableViewInteractionBridge`, context menus via the
-native `.contextMenu(forSelectionType:menu:)`), and the compact full-width
+(double-click-to-play via the native `contextMenu(forSelectionType:menu:primaryAction:)`
+modifier — the former `TableViewInteractionBridge` AppKit bridge was removed
+after runtime verification showed SwiftUI never dispatches `doubleAction`
+on its internal `NSTableView` — and context menus via the same native
+modifier), and the compact full-width
 `PlayerBarView` as the only player UI. With zero registered sources the
 normal window layout remains (M6.4): the sidebar keeps "All My Music" and
 every playlist reachable, and the content area surfaces the small

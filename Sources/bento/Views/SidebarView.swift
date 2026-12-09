@@ -19,15 +19,15 @@ import BentoCore
 /// and is NOT affected). The stored playlists render in creation order and
 /// the section scrolls with the rest of the sidebar.
 ///
-/// IMPORTANT (double-click bridge contract): this sidebar deliberately uses
-/// plain SwiftUI primitives (ScrollView/VStack/Buttons) and NOT `List` —
-/// SwiftUI `List` is backed by an `NSTableView` on macOS, which would race
-/// with `TableViewInteractionBridge`'s window-scoped `NSTableView` lookup
-/// for double-click-to-play. With ScrollView primitives the window contains
-/// exactly ONE `NSTableView`: the track table. This is the smallest robust
-/// guarantee that navigation clicks can never reach playback and vice versa.
-/// The playlist rows below follow the same rule (plain views + native
-/// `.contextMenu`, no `List` row).
+/// IMPORTANT (interaction contract): this sidebar deliberately uses plain
+/// SwiftUI primitives (ScrollView/VStack/Buttons) and NOT `List` — SwiftUI
+/// `List` is backed by an `NSTableView` on macOS. The track table's
+/// double-click-to-play runs through the native `Table` `primaryAction`, so
+/// no window-scoped `NSTableView` lookup exists anymore, but keeping the
+/// sidebar table-free preserves the original guarantee that navigation
+/// clicks can never reach playback and vice versa (sidebar rows are plain
+/// views with `.onTapGesture` → navigation only). The playlist rows below
+/// follow the same rule (plain views + native `.contextMenu`, no `List` row).
 ///
 /// Source management logic is untouched — all actions delegate to the
 /// existing `MusicLibraryViewModel`.

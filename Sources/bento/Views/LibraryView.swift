@@ -533,10 +533,16 @@ struct LibraryView: View {
 /// remove, no playlist batch actions, no cascading removal.
 ///
 /// Implementation notes:
-/// - The double-click path runs through the `TableViewInteractionBridge`
-///   AppKit bridge below, because the `Table` carries its mouse handling
-///   natively: SwiftUI gesture modifiers never receive its double-click
-///   events.
+/// - The double-click path uses the NATIVE `primaryAction` parameter of the
+///   SAME `.contextMenu(forSelectionType:menu:)` modifier as the context
+///   menu (macOS 13+; Apple's designated double-click API for `Table`).
+///   The former `TableViewInteractionBridge` AppKit bridge (M4) set
+///   `target`/`doubleAction` on the table's underlying `NSTableView`, but
+///   SwiftUI never dispatched that action on this OS — verified at runtime
+///   (the attach found the table reliably, `doubleAction` never fired), so
+///   the bridge was removed. Single targets play the clicked row; a
+///   delivered whole-selection target set plays its first displayed row
+///   (the clicked row is not recoverable from the delivered set).
 /// - The context menu path uses SwiftUI's NATIVE item-based
 ///   `.contextMenu(forSelectionType:menu:)` on the `Table` (M5 Phase 3 fix).
 ///   The previous custom AppKit-`NSMenu` bridge was removed: a manually
@@ -635,11 +641,6 @@ struct TrackListView<Row: TrackDisplayRow>: View {
             TableColumn("Duration", value: \.durationText)
                 .width(ideal: 70)
         }
-        .background(
-            TableViewInteractionBridge(rows: rows) { row in
-                onPlay(row)
-            }
-        )
         // Native item-based context menu (M5 Phase 3 fix). Hilfsmechanismen
         // wie ein manuell gesetztes `NSTableView.menu` sind bei SwiftUI
         // `Table` unzuverlässig; der SwiftUI-native Modifier funktioniert
@@ -649,9 +650,20 @@ struct TrackListView<Row: TrackDisplayRow>: View {
         // ungewählte Zeile ⇒ nur diese Zeile; Zeile innerhalb der Mehrfach-
         // Selektion ⇒ ganze Selektion; Klick auf leeren Bereich/header ⇒
         // leeres Set (keine Menüpunkte, keine Membership-Änderung).
-        // `primaryAction: nil` belässt den Doppelklick im AppKit-Bridge-Pfad.
+        //
+        // Doppelklick-zum-Abspielen läuft über denselben Modifier, und zwar
+        // über den nativen `primaryAction`-Parameter (macOS 13+; das von
+        // Apple dafür vorgesehene API). Vorgänger war eine AppKit-Bridge, die
+        // `target`/`doubleAction` auf dem internen `NSTableView` setzte —
+        // auf dieser OS-Version wird dieser Action-Aufruf von SwiftUI nie
+        // dispatcht (bei Commit 55fa179 zur Laufzeit verifiziert: Attach
+        // findet die Tabelle zuverlässig, `doubleAction` feuert nie). Die
+        // Bridge wurde deshalb entfernt; Selektion, Kontextmenü und
+        // Wiedergabeverhalten bleiben unverändert.
         .contextMenu(forSelectionType: Row.ID.self, menu: { selectedIDs in
             collectionMenuItems(for: selectedIDs)
+        }, primaryAction: { selectedIDs in
+            playDoubleClickedRow(selectedIDs)
         })
         .overlay {
             if rows.isEmpty {
@@ -662,6 +674,19 @@ struct TrackListView<Row: TrackDisplayRow>: View {
                 )
             }
         }
+    }
+
+    /// Double-click-to-play via the native Table `primaryAction`. SwiftUI
+    /// delivers the SAME targeting set as the context menu: the clicked row,
+    /// the WHOLE selection when the clicked row is inside it, or an empty
+    /// set for clicks on the header/empty area. A single target plays that
+    /// row (the dominant case — identical to the old `clickedRow` path).
+    /// A multi-target delivery plays the FIRST displayed row of the delivered
+    /// set, because the individually clicked row is not recoverable from the
+    /// delivered set; an empty delivery does nothing.
+    private func playDoubleClickedRow(_ selectedIDs: Set<Row.ID>) {
+        guard let row = rows.first(where: { selectedIDs.contains($0.id) }) else { return }
+        onPlay(row)
     }
 
     /// Context menu actions for the selected row ids (menu targeting follows
@@ -861,156 +886,3 @@ final class MyMusicRemovalState: ObservableObject {
     @Published var pending: PendingMyMusicRemoval?
 }
 
-// MARK: - Bridge host view (shared)
-
-/// Shared background host for both AppKit bridges: its only job is to
-/// re-run the (idempotent) attach pass when the layout or window settles —
-/// the enclosing `NSTableView` may exist/not yet be wired at mount time.
-final class TableBridgeHostView: NSView {
-    private let onSettle: (TableBridgeHostView) -> Void
-
-    init(onSettle: @escaping (TableBridgeHostView) -> Void) {
-        self.onSettle = onSettle
-        super.init(frame: .zero)
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("unsupported") }
-
-    override func layout() {
-        super.layout()
-        onSettle(self)
-    }
-
-    override func viewDidMoveToWindow() {
-        super.viewDidMoveToWindow()
-        onSettle(self)
-    }
-}
-
-// MARK: - Double-click bridge (AppKit)
-
-/// Double-click bridge onto the native SwiftUI `Table`'s `NSTableView`
-/// (M4 fix; scoped in M5 Phase 2 against the sidebar; row type made generic
-/// in M5 Phase 3 so All My Music rows use the same mechanism).
-///
-/// Why this exists: SwiftUI gesture modifiers (`TapGesture`, `.onTapGesture`,
-/// `.simultaneousGesture`) do not reliably receive events from a
-/// `Table`'s underlying `NSTableView` on macOS, so a custom trigger is
-/// required for double-click-to-play behaviour. The bridge therefore
-/// configures the table's native `target`/`doubleAction` pair — the row is
-/// then resolved by AppKit itself (`clickedRow`), which is robust across the
-/// two-column layout, scrolled viewports and the hosting view's coordinate
-/// details.
-///
-/// M5 Phase 2 scoping contract:
-/// - The lookup runs ONLY inside the bridge host's OWN window
-///   (`host.window`, with a key/visible fallback while detached). The old
-///   M4 rule "first visible NSApp window" could theoretically race another
-///   window; ownership is now tied to the track table's window.
-/// - The main window contains exactly ONE `NSTableView` by construction:
-///   `SidebarView` deliberately avoids `List`/`Table` (both are backed by
-///   `NSTableView` on macOS) and uses ScrollView/VStack primitives instead.
-///   If the sidebar ever switched to `List`, this DFS could pick the
-///   sidebar's internal table — the guard keeps that from being a
-///   playback/navigation hazard only as long as the sidebar stays
-///   table-free (documented tradeoff, smallest robust solution).
-/// - `detach()` clears ownership on dismantle; a stale `attachedTable` that
-///   is no longer in the window hierarchy is released on the next attach
-///   pass, so SwiftUI view recreation cannot double-own a table.
-/// - Phase 3: multi-selection and context switches do not affect this
-///   bridge — it never consults the selection binding, and its row snapshot
-///   is re-synced on every SwiftUI update (including after sidebar
-///   destination changes), keeping `clickedRow` → row mapping correct.
-struct TableViewInteractionBridge<Row: TrackDisplayRow>: NSViewRepresentable {
-    let rows: [Row]
-    let onPlayRequest: (Row) -> Void
-
-    func makeNSView(context: Context) -> NSView {
-        context.coordinator.sync(rows: rows, handler: onPlayRequest)
-        let host = TableBridgeHostView { [weak coordinator = context.coordinator] hostView in
-            coordinator?.attachToTrackTable(from: hostView)
-        }
-        return host
-    }
-
-    func updateNSView(_ nsView: NSView, context: Context) {
-        // Keep the coordinator's snapshot and handler in step with the
-        // current view state (also after rescans AND after sidebar-driven
-        // track list changes — this keeps row→track mapping correct when
-        // the selected source or collection content changes).
-        context.coordinator.sync(rows: rows, handler: onPlayRequest)
-    }
-
-    static func dismantleNSView(_ nsView: NSView, coordinator: Coordinator) {
-        coordinator.detach()
-    }
-
-    func makeCoordinator() -> Coordinator { Coordinator() }
-
-    @MainActor
-    final class Coordinator: NSObject {
-        private var rows: [Row] = []
-        private var handler: ((Row) -> Void)?
-        private weak var attachedTable: NSTableView?
-
-        func sync(rows: [Row], handler: @escaping (Row) -> Void) {
-            self.rows = rows
-            self.handler = handler
-        }
-
-        /// Finds the track table of the host's own window (idempotent) and
-        /// installs the native double-click action. Called from the host
-        /// view's layout/window transitions, so late mount changes are
-        /// covered.
-        func attachToTrackTable(from host: NSView) {
-            let window: NSWindow? = host.window
-                ?? NSApp.keyWindow
-                ?? NSApp.windows.first(where: { $0.isVisible && $0.contentView != nil })
-            guard let content = window?.contentView else { return }
-
-            if let attached = attachedTable, !attached.isDescendant(of: content) {
-                detach()
-            }
-
-            if let table = Coordinator.findTableView(in: content), table !== attachedTable {
-                attachedTable = table
-                table.target = self
-                table.doubleAction = #selector(tableDoubleClicked(_:))
-            }
-        }
-
-        func detach() {
-            // M5 Phase 6 teardown guard: only clear the target/doubleAction
-            // pair when THIS coordinator still owns the table. During a view
-            // identity switch the dismantle of the outgoing bridge can run
-            // AFTER the incoming bridge attached to the SAME `NSTableView` —
-            // an unconditional clear would erase the new owner's handler and
-            // transiently disable double-click-to-play.
-            guard let attached = attachedTable else { return }
-            if attached.target === self {
-                attached.target = nil
-                attached.doubleAction = nil
-            }
-            attachedTable = nil
-        }
-
-        /// `clickedRow` is resolved by AppKit under the REAL mouse click;
-        /// the selection binding is deliberately not consulted.
-        @objc func tableDoubleClicked(_ sender: NSTableView) {
-            let row = sender.clickedRow
-            guard row >= 0, row < rows.count else { return }
-
-            let track = rows[row]
-            handler?(track)
-        }
-
-        private static func findTableView(in view: NSView) -> NSTableView? {
-            if let table = view as? NSTableView { return table }
-            for subview in view.subviews {
-                if let table = findTableView(in: subview) { return table }
-            }
-            return nil
-        }
-    }
-}
