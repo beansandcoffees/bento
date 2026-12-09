@@ -242,6 +242,12 @@ struct SidebarView: View {
             )
 
             if playlistsDisclosure.isExpanded {
+                // Row alignment: this container carries the SAME 12 pt inset
+                // as the Music Sources rows — the SidebarNavItem rows already
+                // add their internal 8 pt, so icons sit at 20 pt and labels
+                // at 42 pt, aligned with the Songs row and the section
+                // header titles. No additional per-row padding here (that
+                // extra inset misaligned the playlist rows until M7 fix).
                 VStack(alignment: .leading, spacing: 12) {
                     if playlists.playlistCount == 0 {
                         Text("No playlists yet.\nClick ＋ to create one.")
@@ -263,7 +269,6 @@ struct SidebarView: View {
                                 deletion.pendingPlaylist = playlist
                             }
                         }
-                        .padding(.horizontal, 12)
                     }
                 }
                 .padding(.horizontal, 12)
