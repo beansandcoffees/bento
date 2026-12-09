@@ -33,7 +33,12 @@ import BentoCore
 /// Placeholder layout only; final design will come from Figma.
 struct LibraryView: View {
     @ObservedObject var viewModel: MusicLibraryViewModel
-    @ObservedObject var playback: PlaybackViewModel
+    /// Playback actions only — NOT observed here. Observation runs through
+    /// `playbackDisplay`, so the table never re-renders on 0.25 s progress
+    /// ticks (playback-dependent table flicker fix, M7 polish).
+    let playback: PlaybackViewModel
+    /// Indicator-relevant playback projection (state + current track id).
+    @ObservedObject var playbackDisplay: PlaybackDisplayModel
     @ObservedObject var navigation: LibraryNavigationModel
     /// Phase 3: shared collection state (same store as `viewModel`).
     @ObservedObject var collections: CollectionsViewModel
@@ -208,8 +213,8 @@ struct LibraryView: View {
             TrackListView(
                 rows: sourceTracks,
                 onPlay: playSourceTrack,
-                playingTrackID: playback.currentTrack?.id,
-                playbackState: playback.state,
+                playingTrackID: playbackDisplay.currentTrackID,
+                playbackState: playbackDisplay.state,
                 memberRefs: myMembershipSet,
                 showsMembershipIndicator: true,
                 collectionActions: TrackCollectionActions<Track>(
@@ -266,8 +271,8 @@ struct LibraryView: View {
             TrackListView(
                 rows: collections.myMusicRows(using: viewModel),
                 onPlay: playMyMusicRow,
-                playingTrackID: playback.currentTrack?.id,
-                playbackState: playback.state,
+                playingTrackID: playbackDisplay.currentTrackID,
+                playbackState: playbackDisplay.state,
                 memberRefs: myMembershipSet,
                 showsMembershipIndicator: false,
                 collectionActions: TrackCollectionActions<MyMusicRow>(
@@ -311,8 +316,8 @@ struct LibraryView: View {
                     TrackListView(
                         rows: playlists.rows(for: playlistID, using: viewModel),
                         onPlay: playPlaylistRow,
-                        playingTrackID: playback.currentTrack?.id,
-                        playbackState: playback.state,
+                        playingTrackID: playbackDisplay.currentTrackID,
+                        playbackState: playbackDisplay.state,
                         memberRefs: myMembershipSet,
                         showsMembershipIndicator: false,
                         collectionActions: TrackCollectionActions<MyMusicRow>(
@@ -633,15 +638,21 @@ struct TrackListView<Row: TrackDisplayRow>: View {
             TableColumn("") { row in
                 surfacedCell(row, alignment: .center) {
                     playingIndicator(for: row)
+                        // M7 polish: the indicator sits noticeably right of
+                        // the column center. The offset applies to the WHOLE
+                        // indicator (playing, paused and loading share this
+                        // one horizontal center), inside the fixed-width
+                        // leading column (sized for the widest glyph).
+                        .offset(x: M7Layout.trackIndicatorOffset)
                 }
             }
-            .width(26)
+            .width(34)
             TableColumn("") { row in
                 surfacedCell(row, alignment: .center) {
                     statusIndicator(for: row)
                 }
             }
-            .width(24)
+            .width(16)
             TableColumn("Title") { row in
                 surfacedCell(row) {
                     Text(row.displayTitle)

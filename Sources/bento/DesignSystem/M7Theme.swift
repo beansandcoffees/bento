@@ -258,6 +258,19 @@ enum M7Layout {
     /// reads as its own row above the list).
     static let tableHeaderHeight: CGFloat = 50
 
+    /// Horizontal position of the playback indicator, expressed as a shift
+    /// from the leading column's center. The leading column is 34 pt wide,
+    /// so the icon center sits at 17 + 8 = 25 pt from the table's left edge
+    /// — exactly +12 pt from the original centered position (13 pt) and
+    /// +5 pt from the +7 pt review build (20 pt). All indicator states
+    /// (playing / paused / loading) share ONE center — the offset is
+    /// applied at the shared call site. The column pair was resized
+    /// 26/24 → 34/16 (SAME 50 pt total, so the Title column keeps its
+    /// exact position): the widest glyph (playing, ≈14.5 pt) fits with
+    /// ≈1.75 pt margin, and the checkmark (≈8.5 pt) and availability
+    /// warning (≈13.5 pt) both fit the 16 pt status column.
+    static let trackIndicatorOffset: CGFloat = 8
+
     /// M7 final: wordmark width in the sidebar footer (raised from the
     /// documented 62 px starting width per product decision; the SVG
     /// aspect ratio is preserved).

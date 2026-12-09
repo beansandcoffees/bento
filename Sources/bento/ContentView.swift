@@ -73,6 +73,7 @@ struct ContentView: View {
                     LibraryView(
                         viewModel: library,
                         playback: app.playback,
+                        playbackDisplay: app.playbackDisplay,
                         navigation: app.navigation,
                         collections: app.collections,
                         playlists: app.playlists

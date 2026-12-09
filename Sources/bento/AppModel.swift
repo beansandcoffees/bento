@@ -48,6 +48,10 @@ final class AppModel: ObservableObject {
     let library: MusicLibraryViewModel
     /// The ONE playback session shared by every window.
     let playback: PlaybackViewModel
+    /// M7 polish: display-only playback projection for the track table's
+    /// indicator — the table hierarchy must not re-render on 0.25 s
+    /// progress ticks (see `PlaybackDisplayModel`).
+    let playbackDisplay: PlaybackDisplayModel
     /// The ONE authoritative sidebar destination (shared by design).
     let navigation: LibraryNavigationModel
     /// My Music membership owner (same store as `library`).
@@ -65,6 +69,7 @@ final class AppModel: ObservableObject {
         let library = MusicLibraryViewModel(store: store)
         self.library = library
         self.playback = PlaybackViewModel(engine: engine ?? AVPlayerPlaybackEngine())
+        self.playbackDisplay = PlaybackDisplayModel(source: playback)
         self.navigation = LibraryNavigationModel()
         self.collections = CollectionsViewModel(store: store)
         // M6.1: the playlist layer performs authoritative My Music imports

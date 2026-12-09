@@ -117,32 +117,85 @@ final class M7TableSurfaceController {
         hideNativeRowSeparators(table)
     }
 
-    /// One-time deferred correction of the sticky header height (see
-    /// `applySurface`): sets the header band to one track row and keeps the
-    /// document position stable by moving the clip's scroll origin by the
-    /// height delta (the header band lives above the rows at scroll origin
-    /// -(header height)). Runs on the next main-queue tick so it never
-    /// marks the window for layout from within a layout pass.
-    private static var headerCorrectionScheduled = false
+    /// Two-pass deferred correction of the sticky header height (see
+    /// `applySurface`). Runs on the next main-queue ticks so it never marks
+    /// the window for layout from within a layout pass.
+    ///
+    /// PASS 1 sets the header band to one track row and marks the table +
+    /// scroll view for re-tile. It deliberately does NOT touch the scroll
+    /// origin in the same tick: the compensating origin shift read back the
+    /// STALE value immediately after `reflectScrolledClipView`, because the
+    /// scroll range still reflects the old header height at that moment
+    /// (runtime evidence, offscreen fixture). For lists shorter than the
+    /// viewport the degenerate scroll range re-clamps the origin to the new
+    /// top afterwards; for LONGER lists the stale origin persists — the
+    /// first track stayed clipped behind the 50 pt header (22 pt on this
+    /// OS) after every list switch.
+    ///
+    /// PASS 2 re-asserts the top scroll position once the re-tiled scroll
+    /// range accommodates the new header height. It ONLY repairs the
+    /// untouched fresh-mount state (origin still exactly at the stale
+    /// native top): any origin movement in between is user scrolling and
+    /// aborts the repair. Bounded retries cover the re-tile lag; no
+    /// permanent polling.
+    ///
+    /// The pending sets are per-table (weakly held): during list switches a
+    /// NEW table can need its own correction while a previous table's pass
+    /// is still scheduled — a single global flag silently dropped that
+    /// second correction.
+    private static var pendingHeightCorrections = NSHashTable<NSTableView>.weakObjects()
+    private static var pendingTopReassertions = NSHashTable<NSTableView>.weakObjects()
     private static func scheduleHeaderHeightCorrection(_ table: NSTableView) {
-        guard !headerCorrectionScheduled else { return }
-        headerCorrectionScheduled = true
+        guard !pendingHeightCorrections.contains(table) else { return }
+        pendingHeightCorrections.add(table)
         DispatchQueue.main.async { [weak table] in
-            headerCorrectionScheduled = false
+            if let table { pendingHeightCorrections.remove(table) }
             guard let table, table.window != nil else { return }
             guard let header = table.headerView,
                   abs(header.frame.height - M7Layout.tableHeaderHeight) > 0.5 else { return }
-            let delta = M7Layout.tableHeaderHeight - header.frame.height
+            // The clip origin at the NATIVE top position — where SwiftUI
+            // mounted the table (origin = -(native header height)). Only
+            // that untouched state is auto-repaired in pass 2.
+            let staleTop = -header.frame.height
+            let clipOrigin = table.enclosingScrollView?.contentView.bounds.origin.y
             header.frame.size.height = M7Layout.tableHeaderHeight
-            if let scroll = table.enclosingScrollView {
-                let clip = scroll.contentView
-                var origin = clip.bounds.origin
-                origin.y -= delta
-                clip.bounds = CGRect(origin: origin, size: clip.bounds.size)
-                scroll.reflectScrolledClipView(clip)
-            }
             table.needsLayout = true
             table.enclosingScrollView?.needsLayout = true
+            if let clipOrigin, abs(clipOrigin - staleTop) < 0.5 {
+                scheduleTopPositionReassertion(table, staleTop: staleTop, attempt: 0)
+            }
+        }
+    }
+
+    /// PASS 2 — see `scheduleHeaderHeightCorrection`. Re-asserts the top
+    /// scroll origin AFTER the height change has been re-tiled; retries on
+    /// the next main-queue tick while the scroll range still clamps the
+    /// target (the re-tile may lag a tick). Bounded attempts.
+    private static func scheduleTopPositionReassertion(
+        _ table: NSTableView, staleTop: CGFloat, attempt: Int
+    ) {
+        guard !pendingTopReassertions.contains(table) else { return }
+        pendingTopReassertions.add(table)
+        DispatchQueue.main.async { [weak table] in
+            if let table { pendingTopReassertions.remove(table) }
+            guard attempt < 10, let table, table.window != nil, table.headerView != nil,
+                  let scroll = table.enclosingScrollView else { return }
+            let clip = scroll.contentView
+            let origin = clip.bounds.origin.y
+            // The viewport moved since the mount (user scroll or an already
+            // correct position) — never fight it.
+            guard abs(origin - staleTop) < 0.5 else { return }
+            let target = -M7Layout.tableHeaderHeight
+            clip.bounds = CGRect(
+                origin: NSPoint(x: clip.bounds.origin.x, y: target),
+                size: clip.bounds.size
+            )
+            scroll.reflectScrolledClipView(clip)
+            if abs(clip.bounds.origin.y - target) > 0.25 {
+                // The scroll range still reflects the old header height
+                // (re-tile pending) — retry on the next tick.
+                scheduleTopPositionReassertion(table, staleTop: staleTop, attempt: attempt + 1)
+            }
         }
     }
 
