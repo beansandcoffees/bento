@@ -1,0 +1,336 @@
+import AppKit
+import CoreText
+import SwiftUI
+
+// MARK: - M7 Build 1 design tokens (FigCraft specifications)
+//
+// Central, single-source design system for the M7 visual refresh:
+//
+// 1. SURFACES — Light and Dark window/content/playbar colors from the
+//    FigCraft sheets (Light Mode / Dark Mode). Every color is a DYNAMIC
+//    AppKit color resolved by the current appearance, so Light/Dark follow
+//    the system automatically; there is no in-app appearance switcher.
+// 2. TYPOGRAPHY — IBM Plex Mono bundled with the app (Regular + Medium
+//    under the accompanying OFL license in `Sources/bento/Fonts`). The
+//    fonts are registered ONCE per process against the BUNDLED files, so
+//    the rendered type never depends on system-installed copies. A future
+//    weight is added by dropping the file into `Sources/bento/Fonts`, one
+//    entry in `bundledFontResources` and one PostScript constant here.
+// 3. BRANDING — the bentō wordmark is loaded from the bundled SVGs
+//    (vector, rendered by AppKit's SVG engine) and the displayed version
+//    string is read from `CFBundleShortVersionString` with a "v" prefix.
+//
+// All exact values (hex colors, point sizes) come from the FigCraft
+// specification sheets; nothing here was measured off pixels. Where the
+// spec is silent the code keeps the PREVIOUS native style — those spots
+// are marked with a "FigCraft: unspecified" note and must not be silently
+// extended.
+
+// MARK: Colors
+
+/// FigCraft Light/Dark palette as appearance-dynamic SwiftUI colors.
+enum M7Color {
+
+    /// Window background: Light "Mate Ivory" #FBFAF6, Dark "Warm Graphite" #302F2B.
+    static let windowBackground = dynamic(
+        light: Color(hex: 0xFBFAF6),
+        dark: Color(hex: 0x302F2B)
+    )
+
+    /// Content/playbar card surface ("Foreground"): Light "Pale Ivory"
+    /// #F8F6F1, Dark "Mate Graphite" #43423E.
+    static let surface = dynamic(
+        light: Color(hex: 0xF8F6F1),
+        dark: Color(hex: 0x43423E)
+    )
+
+    /// "Font & symbols": Light "Warm Graphite" #302F2B, Dark "Mate Ivory" #FBFAF6.
+    static let textPrimary = dynamic(
+        light: Color(hex: 0x302F2B),
+        dark: Color(hex: 0xFBFAF6)
+    )
+
+    /// "Accents": "Burnt Vermilion" #D36B3D (same in Light and Dark).
+    static let accent = Color(hex: 0xD36B3D)
+
+    /// "Music Controls Buttons — Background": Light Warm Graphite 12 %,
+    /// Dark Warm Graphite #302F2B (solid, darker than the card surface).
+    static let controlButtonFill = dynamic(
+        light: Color(hex: 0x302F2B).opacity(0.12),
+        dark: Color(hex: 0x302F2B)
+    )
+
+    /// "Music Controls Buttons — Symbol": Light Warm Graphite #302F2B,
+    /// Dark Mate Ivory #FBFAF6.
+    static let controlButtonSymbol = dynamic(
+        light: Color(hex: 0x302F2B),
+        dark: Color(hex: 0xFBFAF6)
+    )
+
+    /// "Album Cover Empty — Background": Light Warm Graphite 20 %,
+    /// Dark Mate Ivory 20 %.
+    static let albumCoverFill = dynamic(
+        light: Color(hex: 0x302F2B).opacity(0.2),
+        dark: Color(hex: 0xFBFAF6).opacity(0.2)
+    )
+
+    /// "Album Cover Empty — Symbol": Light Warm Graphite 50 %,
+    /// Dark Mate Ivory 50 %.
+    static let albumCoverSymbol = dynamic(
+        light: Color(hex: 0x302F2B).opacity(0.5),
+        dark: Color(hex: 0xFBFAF6).opacity(0.5)
+    )
+
+    // FigCraft: unspecified → intentionally NOT themed (kept native):
+    // separator colors, secondary text, selection fills (the native accent
+    // tint mechanism is used; the documented Hover colors are explicitly
+    // NOT used as selection fills).
+
+    private static func dynamic(light: Color, dark: Color) -> Color {
+        let nsColor = NSColor(name: NSColor.Name("M7DynamicColor")) { appearance in
+            let isDark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+            return isDark ? nsColorFromSwiftUI(dark) : nsColorFromSwiftUI(light)
+        }
+        return Color(nsColor: nsColor)
+    }
+
+    private static func nsColorFromSwiftUI(_ color: Color) -> NSColor {
+        NSColor(color)
+    }
+}
+
+// MARK: Typography
+
+/// The bundled UI typeface and the FigCraft semantic type scale.
+///
+/// Styles are addressed by the PostScript names of the BUNDLED faces
+/// (`IBMPlexMono-Regular` / `IBMPlexMono-Medium`), which CoreText resolves
+/// against the process-registered bundle fonts — a system-installed IBM
+/// Plex Mono is never consulted for these styles.
+enum M7Type {
+
+    static let fontRegularPostScriptName = "IBMPlexMono-Regular"
+    static let fontMediumPostScriptName = "IBMPlexMono-Medium"
+
+    // --- FigCraft Fonts sheet (sizes in pt) ---------------------------------
+
+    /// Sidebar "Title": 12 pt, Medium, Uppercase (uppercase applied by `Text`).
+    static var sidebarSectionTitle: Font { medium(12) }
+
+    /// Sidebar "Entry": 13 pt, Regular. (M7 iteration 2: raised from the
+    /// documented 12 pt per product decision — "try 13 pt for sidebar
+    /// entries".)
+    static var sidebarEntry: Font { regular(13) }
+
+    /// Content header "Title": 60 pt, Medium.
+    static var headerTitle: Font { medium(60) }
+
+    /// "Meta Infos": 12 pt, Regular.
+    static var metaInfo: Font { regular(12) }
+
+    /// Playbar "Area Titles" (Current Song / Music Controls): M7 iteration 3
+    /// raises the documented 8 pt to 12 pt Medium per product decision.
+    static var playbarAreaTitle: Font { medium(12) }
+
+    /// Playbar/list "Song": 12 pt, Regular.
+    static var song: Font { regular(12) }
+
+    /// Playbar "Button Labels": M7 iteration 4 — 12 pt Regular (Medium
+    /// intentionally dropped; headings stay Medium).
+    static var playbarButtonLabel: Font { regular(12) }
+
+    /// Version note under the wordmark: 10 pt Regular (M7 final product
+    /// decision).
+    static var versionNote: Font { regular(10) }
+
+    // "Playlist › List Header" (9 pt, Regular) is deliberately NOT applied:
+    // the native `Table` header row keeps its native styling in Build 1.
+
+    static func regular(_ size: CGFloat) -> Font {
+        .custom(fontRegularPostScriptName, size: size)
+    }
+
+    static func medium(_ size: CGFloat) -> Font {
+        .custom(fontMediumPostScriptName, size: size)
+    }
+}
+
+// MARK: Initial window metrics (M7 iteration 2)
+
+extension M7Theme {
+
+    /// Initial window size used ONLY when no saved window geometry exists
+    /// (documented "Main Window 1149x865 px" as the starting value in
+    /// logical points). Applied via `Window.defaultSize`; a saved geometry
+    /// (bentō restores the last frame across relaunches) always wins, and
+    /// `M7WindowFit` clamps the frame into the available display when the
+    /// screen is smaller.
+    static let initialWindowSize = CGSize(width: 1149, height: 865)
+}
+
+extension M7Color {
+
+    /// The shared, subtle Vermilion selection fill (sidebar pill AND table
+    /// row selection): Burnt Vermilion #D36B3D at 22 % over the surface.
+    /// Selected table text stays in the normal Light/Dark foreground.
+    static let selectionFill = Color(hex: 0xD36B3D).opacity(0.22)
+
+    /// Subtle table row rule: 10 % of the Font & symbols color (Light Warm
+    /// Graphite / Dark Mate Ivory). Drawn by SWIFTUI (cell rules + the
+    /// decorative pattern below the last row) instead of the native table
+    /// grid, so the rules stay stable across selection and focus changes.
+    static let rowSeparator = dynamic(
+        light: Color(hex: 0x302F2B).opacity(0.1),
+        dark: Color(hex: 0xFBFAF6).opacity(0.1)
+    )
+}
+
+// MARK: - M7 iteration 4: shared layout reference
+
+/// Single source of truth for the outer spacing of the main window so the
+/// sidebar footer and the player card share ONE bottom reference (the
+/// library panel's height must not control the footer position).
+enum M7Layout {
+
+    /// Top inset leaving room for the traffic lights (hidden title bar).
+    static let windowTopInset: CGFloat = 34
+
+    /// Shared bottom inset: player card bottom AND sidebar footer bottom
+    /// sit this many points above the window bottom edge.
+    static let windowBottomInset: CGFloat = 32
+
+    /// Outer horizontal window margins (left sidebar edge, right content
+    /// edge) — review value.
+    static let outerMargin: CGFloat = 24
+
+    /// Gap between the sidebar column and the library card — review value.
+    static let sidebarLibraryGap: CGFloat = 24
+
+    /// Gap between the library card and the player heading group — review
+    /// value.
+    static let libraryPlayerGap: CGFloat = 20
+
+    /// Target table row pitch (populated row height incl. spacing). The
+    /// pitch is enforced by the CELL content (minHeight), because SwiftUI
+    /// `Table` derives the actual row height from the cell content and
+    /// overrides AppKit's `rowHeight` — this value is the one true pitch
+    /// used by the cells AND the decorative rule rhythm below the last row.
+    static let tableRowPitch: CGFloat = 42
+
+    /// M7 final: wordmark width in the sidebar footer (raised from the
+    /// documented 62 px starting width per product decision; the SVG
+    /// aspect ratio is preserved).
+    static let wordmarkWidth: CGFloat = 72
+}
+
+// MARK: Font registration + branding assets
+
+/// Central registration of the bundled fonts and access to the branding
+/// assets. Called exactly once from `BentoApp.init` before the scene builds;
+/// registration is idempotent (an "already registered" status is tolerated).
+enum M7Theme {
+
+    /// The SwiftPM-generated resource bundle (`bento_bento.bundle`), which
+    /// carries the `Fonts/` and `Branding/` subdirectories.
+    static let resourceBundle = Bundle.module
+
+    /// Bundled font files: (resource name, subdirectory) pairs. Adding a
+    /// future weight = drop the file into `Sources/bento/Fonts` + one entry
+    /// here + one PostScript constant in `M7Type`.
+    private static let bundledFontResources: [(name: String, subdirectory: String)] = [
+        ("IBMPlexMono-Regular", "Fonts"),
+        ("IBMPlexMono-Medium", "Fonts")
+    ]
+
+    /// Registers every bundled font file for the lifetime of the process.
+    /// Returns false only when a font file could NOT be registered for a
+    /// reason other than being already registered (e.g. a missing resource);
+    /// SwiftUI's `.custom` then falls back to the system font, so a false
+    /// return never crashes — but the font tests will fail loudly.
+    @discardableResult
+    static func registerBundledFonts() -> Bool {
+        var success = true
+        for url in bundledFontURLs() {
+            var error: Unmanaged<CFError>?
+            let registered = CTFontManagerRegisterFontsForURL(
+                url as CFURL, .process, &error
+            )
+            if !registered {
+                if let cfError = error?.takeRetainedValue(),
+                   CFErrorGetCode(cfError) == 105 { // kCTFontManagerErrorAlreadyRegistered
+                    continue // idempotent re-run of the same bundle
+                }
+                success = false
+            }
+        }
+        return success
+    }
+
+    /// File URLs of the bundled font files (verified present by the tests).
+    static func bundledFontURLs() -> [URL] {
+        bundledFontResources.compactMap { resource in
+            bundleResourceURL(
+                name: resource.name, extension: "ttf",
+                subdirectory: resource.subdirectory
+            )
+        }
+    }
+
+    /// The file URL backing a registered font, used by the tests to prove
+    /// that the resolved font comes from the BUNDLE (not a system install).
+    static func bundledFontFileURL(postScriptName: String) -> URL? {
+        let descriptor = CTFontDescriptorCreateWithNameAndSize(postScriptName as CFString, 0)
+        let font = CTFontCreateWithFontDescriptor(descriptor, 0, nil)
+        return CTFontCopyAttribute(font, kCTFontURLAttribute) as? URL
+    }
+
+    /// The displayed version string: "v" + `CFBundleShortVersionString`.
+    /// Falls back to the build-script version constant when no bundle
+    /// metadata is present (e.g. plain `swift run` without an app bundle).
+    static var displayVersion: String {
+        let version = Bundle.main.object(
+            forInfoDictionaryKey: "CFBundleShortVersionString"
+        ) as? String ?? "0.1.0"
+        return "v" + version
+    }
+
+    /// The bentō wordmark from the bundled SVG (vector). `dark` selects the
+    /// supplied Light/Dark variant (fill colors are baked into the files).
+    static func wordmarkImage(dark: Bool) -> NSImage? {
+        let name = dark ? "bento-wordmark-dark" : "bento-wordmark-light"
+        guard let url = bundleResourceURL(
+            name: name, extension: "svg", subdirectory: "Branding"
+        ) else { return nil }
+        return NSImage(contentsOf: url)
+    }
+
+    /// Bundled SVG aspect ratio (width / height) — the SVG viewBox is
+    /// 399.928 × 83.533; derived so the 62 pt start width scales correctly.
+    static let wordmarkAspectRatio: CGFloat = 399.928 / 83.533
+
+    /// Subdirectory-tolerant lookup: `.copy` normally preserves the
+    /// `Fonts/`/`Branding/` subdirectories in the resource bundle, but the
+    /// fallback also finds the files when a packaging step flattens them.
+    private static func bundleResourceURL(
+        name: String, extension ext: String, subdirectory: String
+    ) -> URL? {
+        resourceBundle.url(
+            forResource: name, withExtension: ext, subdirectory: subdirectory
+        ) ?? resourceBundle.url(forResource: name, withExtension: ext)
+    }
+}
+
+// MARK: Hex convenience
+
+private extension Color {
+    /// 0xRRGGBB → Color in the sRGB space.
+    init(hex: UInt32) {
+        self.init(
+            .sRGB,
+            red: CGFloat((hex >> 16) & 0xFF) / 255,
+            green: CGFloat((hex >> 8) & 0xFF) / 255,
+            blue: CGFloat(hex & 0xFF) / 255,
+            opacity: 1
+        )
+    }
+}

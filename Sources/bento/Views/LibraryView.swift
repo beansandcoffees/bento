@@ -86,12 +86,17 @@ struct LibraryView: View {
     private var contentHeader: some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             Text(headerTitle)
-                .font(.headline)
+                // M7: Playlist Header "Title" — 60 pt, Medium. The 60 pt
+                // render height corresponds to the documented 78 px header
+                // height (line height of the Plex Mono title).
+                .font(M7Type.headerTitle)
+                .foregroundStyle(M7Color.textPrimary)
                 .lineLimit(1)
                 .help(headerTitle)
             if let count = headerTrackCount {
                 Text("\(count) track\(count == 1 ? "" : "s")")
-                    .font(.caption)
+                    // M7: "Meta Infos" — 12 pt, Regular.
+                    .font(M7Type.metaInfo)
                     .foregroundStyle(.secondary)
             }
             Spacer(minLength: 0)
@@ -106,7 +111,9 @@ struct LibraryView: View {
         case .source(let id):
             return viewModel.sources.first { $0.id == id }?.name ?? "Music Source"
         case .myMusic:
-            return "All My Music"
+            // M7 iteration 4: visible title "Songs" (navigation identity
+            // `.myMusic` and the stored collection are unchanged).
+            return "Songs"
         case .playlist(let id):
             return playlists.playlist(withID: id)?.name ?? "Playlist"
         case nil:
@@ -248,7 +255,7 @@ struct LibraryView: View {
     private var myMusicTrackArea: some View {
         if collections.myMusicCount == 0 {
             ContentUnavailableView {
-                Label("All My Music", systemImage: "music.note.list")
+                Label("Songs", systemImage: "music.note.list")
             } description: {
                 Text(viewModel.sources.isEmpty
                     ? "Add a music source to get started."
@@ -610,36 +617,77 @@ struct TrackListView<Row: TrackDisplayRow>: View {
     }
 
     @StateObject private var selection = TableRowSelection()
+    /// Live metrics of the underlying NSTableView (published by the
+    /// surface styler); aligns the decorative rule rhythm below the last
+    /// row with the real row grid.
+    @StateObject private var tableMetrics = M7TableMetrics()
 
     var body: some View {
+        // M7 iterations 2/3: the native table blends into the themed
+        // library panel — no default scroll background, no alternating
+        // bands/fillers, NO native grid or selection paint (both replaced
+        // by stable SwiftUI-drawn rules and the shared Vermilion selection
+        // fill), generous 42 pt row height. Styling only; selection,
+        // context menus and playback behavior untouched.
         Table(rows, selection: Binding(
             get: { selection.id },
             set: { selection.id = $0 }
         )) {
             TableColumn("") { row in
-                playingIndicator(for: row)
+                surfacedCell(row) {
+                    playingIndicator(for: row)
+                }
             }
             .width(26)
             TableColumn("") { row in
-                statusIndicator(for: row)
+                surfacedCell(row) {
+                    statusIndicator(for: row)
+                }
             }
             .width(24)
             TableColumn("Title") { row in
-                Text(row.displayTitle)
-                    .foregroundStyle(row.isAvailableForDisplay
-                        ? Color.primary
-                        : Color.secondary)
+                surfacedCell(row) {
+                    Text(row.displayTitle)
+                        .font(M7Type.song)
+                        .foregroundStyle(row.isAvailableForDisplay
+                            ? M7Color.textPrimary
+                            : Color.secondary)
+                        .lineLimit(1)
+                }
             }
+            // M7 final: explicit column minimums — the flexible columns
+            // truncate (lineLimit(1)) and compress to these floors first, so
+            // the table's minimum width stays far below the window minimum
+            // (860 pt) and the cells can never push the window content into
+            // overflow (evidence: artist text colliding into the album
+            // column at narrow widths).
+            .width(min: 70, ideal: 220)
             TableColumn("Artist") { row in
-                Text(row.artist ?? "—")
+                surfacedCell(row) {
+                    Text(row.artist ?? "—")
+                        .font(M7Type.song)
+                        .foregroundStyle(M7Color.textPrimary)
+                        .lineLimit(1)
+                }
             }
-            .width(min: 90, ideal: 150)
+            .width(min: 70, ideal: 150)
             TableColumn("Album") { row in
-                Text(row.album ?? "—")
+                surfacedCell(row) {
+                    Text(row.album ?? "—")
+                        .font(M7Type.song)
+                        .foregroundStyle(M7Color.textPrimary)
+                        .lineLimit(1)
+                }
             }
-            .width(min: 90, ideal: 150)
-            TableColumn("Duration", value: \.durationText)
-                .width(ideal: 70)
+            .width(min: 70, ideal: 150)
+            TableColumn("Duration") { row in
+                surfacedCell(row) {
+                    Text(row.durationText)
+                        .font(M7Type.song)
+                        .foregroundStyle(M7Color.textPrimary)
+                }
+            }
+            .width(min: 44, ideal: 70)
         }
         // Native item-based context menu (M5 Phase 3 fix). Hilfsmechanismen
         // wie ein manuell gesetztes `NSTableView.menu` sind bei SwiftUI
@@ -665,6 +713,13 @@ struct TrackListView<Row: TrackDisplayRow>: View {
         }, primaryAction: { selectedIDs in
             playDoubleClickedRow(selectedIDs)
         })
+        // Blend the native table surface into the themed panel
+        // (background/bands/selection paint/row-height styling) and draw
+        // the decorative rule rhythm below the last row, aligned with the
+        // real row grid via the published table metrics.
+        .scrollContentBackground(.hidden)
+        .background(M7TableSurfaceStyler(metrics: tableMetrics))
+        .overlay { decorativeRules }
         .overlay {
             if rows.isEmpty {
                 ContentUnavailableView(
@@ -673,6 +728,92 @@ struct TrackListView<Row: TrackDisplayRow>: View {
                     description: Text("Scanning has not produced any tracks yet.")
                 )
             }
+        }
+    }
+
+    // MARK: - Row surface (M7 iterations 3/4)
+
+    /// Uniform surface for ONE table cell: fills the full cell area and
+    /// forces the row pitch, so the selection band and the row rule span
+    /// the whole row continuously across all columns.
+    ///
+    /// M7 iteration 4 (screenshot evidence): SwiftUI `Table` derives the
+    /// ACTUAL row height from the cell content and overrides the configured
+    /// AppKit `rowHeight` — after the vertical cell padding was removed the
+    /// rows rendered compressed (≈ 17 pt) while the decorative rules below
+    /// followed the 42 pt pitch. The cell surface therefore carries the
+    /// authoritative `minHeight: M7Layout.tableRowPitch`, making the
+    /// rendered row height AND its spacing exactly the 42 pt target pitch
+    /// that the decorative rhythm below the last row uses.
+    ///
+    /// - Selection: the shared subtle Vermilion fill (same color as the
+    ///   sidebar pill) whenever the row id is in the NATIVE selection set —
+    ///   click, multi-select (⌘/⇧), keyboard navigation and context menus
+    ///   keep working through the native selection binding. Normal
+    ///   Light/Dark foreground text stays readable on the fill; the band is
+    ///   ONE continuous strip across the full visible row (intercell
+    ///   spacing is 0 — see the styler), covering the row's full height.
+    ///   Selection, pointer hover and the playback indicator stay
+    ///   independent; the row height and rules do not change with
+    ///   selection or focus.
+    /// - Rule: a subtle horizontal hairline at the cell's bottom edge —
+    ///   i.e. at the ACTUAL rendered row geometry — drawn ABOVE the
+    ///   selection fill, stable before/after selection and focus changes
+    ///   (no native grid involvement).
+    private func surfacedCell<Content: View>(
+        _ row: Row,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        content()
+            .frame(
+                maxWidth: .infinity,
+                minHeight: M7Layout.tableRowPitch,
+                alignment: .leading
+            )
+            .background(
+                Rectangle()
+                    .fill(selection.id.contains(row.id)
+                        ? AnyShapeStyle(M7Color.selectionFill)
+                        : AnyShapeStyle(.clear))
+            )
+            .overlay(alignment: .bottom) {
+                Rectangle()
+                    .fill(M7Color.rowSeparator)
+                    .frame(height: 1)
+                    .allowsHitTesting(false)
+            }
+    }
+
+    /// Decorative rule rhythm in the UNUSED space below the last track:
+    /// the same 1 pt rule every `M7Layout.tableRowPitch` points, continuing
+    /// the row grid with NO fake rows (pure decoration, no hit targets).
+    /// Only rendered while the content is SHORTER than the viewport — with
+    /// overflowing content the grid coordinate would not match the scrolled
+    /// state, so nothing is drawn. Static SwiftUI drawing: unaffected by
+    /// selection and focus. The rhythm uses the SAME enforced pitch as the
+    /// real rows and starts exactly at the last real row's bottom edge
+    /// (header height from the live table metrics).
+    private var decorativeRules: some View {
+        GeometryReader { geo in
+            let firstRuleY = tableMetrics.headerHeight
+                + CGFloat(rows.count) * M7Layout.tableRowPitch
+            let lineCount = firstRuleY < geo.size.height
+                ? Int((geo.size.height - firstRuleY) / M7Layout.tableRowPitch) + 1
+                : 0
+            VStack(alignment: .leading, spacing: 0) {
+                Color.clear.frame(height: firstRuleY)
+                ForEach(0 ..< lineCount, id: \.self) { index in
+                    Rectangle()
+                        .fill(M7Color.rowSeparator)
+                        .frame(height: 1)
+                    if index < lineCount - 1 {
+                        Color.clear.frame(height: M7Layout.tableRowPitch - 1)
+                    }
+                }
+            }
+            .frame(width: geo.size.width, height: geo.size.height, alignment: .top)
+            .clipped()
+            .allowsHitTesting(false)
         }
     }
 

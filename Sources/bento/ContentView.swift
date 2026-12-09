@@ -22,10 +22,10 @@ struct ContentView: View {
     /// `SidebarView`'s dialog states).
     @StateObject private var startupNotice = StartupNoticeState()
 
-    /// Fixed sidebar width (M5 Phase 2 layout): compact, no draggable
-    /// divider yet — 210 pt sits inside the 200–240 pt target range at every
-    /// supported window size; the track table takes all remaining width.
-    static let sidebarWidth: CGFloat = 210
+    /// M7 iteration 2: sidebar width 190 pt (FigCraft documented 156 pt was
+    /// visibly too narrow in Build 1 — "MUSIC SOUR…" truncated; per product
+    /// decision the sidebar starts at 190 pt with slightly more padding).
+    static let sidebarWidth: CGFloat = 190
 
     init(app: AppModel) {
         self.app = app
@@ -33,16 +33,30 @@ struct ContentView: View {
     }
 
     var body: some View {
+        // M7 final layout: the sidebar column and the right content column
+        // are SIBLINGS spanning the full window height (top inset down to
+        // the window bottom edge). Both bottom-anchored elements therefore
+        // share ONE window-level bottom reference:
+        //   sidebar branding footer bottom = window bottom − windowBottomInset
+        //   player card bottom             = window bottom − windowBottomInset
+        // (The previous structure ended the sidebar column at the library
+        // card's bottom edge — a different parent bottom than the player
+        // card — so equal padding could not align the footer with the card;
+        // screenshot evidence showed the footer well above the card.)
+        // Surfaces: window background (Light "Mate Ivory" #FBFAF6 / Dark
+        // "Warm Graphite" #302F2B), content + playbar cards ("Foreground":
+        // #F8F6F1 / #43423E, corner radius 10); the sidebar sits directly
+        // on the window background.
         VStack(spacing: 0) {
             startupPersistenceBanner
 
             // M6.4 correction: zero sources no longer replace the whole
             // interface with a full-window empty state. The normal window
-            // layout stays: the sidebar keeps "All My Music", every playlist
-            // and the ＋ Add Music Folder control reachable, and the content
-            // area surfaces the small empty-state message of the current
+            // layout stays: the sidebar keeps Songs, every playlist and the
+            // ＋ Add Music Folder control reachable, and the content area
+            // surfaces the small empty-state message of the current
             // destination instead.
-            HStack(spacing: 0) {
+            HStack(alignment: .top, spacing: 0) {
                 SidebarView(
                     viewModel: library,
                     navigation: app.navigation,
@@ -50,25 +64,54 @@ struct ContentView: View {
                 )
                     .frame(width: Self.sidebarWidth)
 
-                Divider()
+                // Right column: library card on top (fills all remaining
+                // height), bottom-anchored player area below.
+                VStack(spacing: 0) {
+                    // The track table (primary) on the content card surface.
+                    // The card background is attached AFTER the flexible
+                    // frame so it always covers the fully expanded card.
+                    LibraryView(
+                        viewModel: library,
+                        playback: app.playback,
+                        navigation: app.navigation,
+                        collections: app.collections,
+                        playlists: app.playlists
+                    )
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(
+                        RoundedRectangle(cornerRadius: 10)
+                            .fill(M7Color.surface)
+                    )
+                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                    .padding(.leading, M7Layout.sidebarLibraryGap)
+                    .padding(.trailing, M7Layout.outerMargin)
 
-                // Right content area: the track table (primary).
-                LibraryView(
-                    viewModel: library,
-                    playback: app.playback,
-                    navigation: app.navigation,
-                    collections: app.collections,
-                    playlists: app.playlists
-                )
+                    // Player area — the ONLY player UI. Area titles
+                    // ("Current Song" / "Music Controls") live ABOVE the
+                    // card inside `PlayerBarView`; horizontally aligned
+                    // with the content card (same gap). 20 pt gap to the
+                    // heading group, 32 pt below the card (shared bottom
+                    // reference with the sidebar footer).
+                    PlayerBarView(viewModel: app.playback)
+                        .padding(.leading, M7Layout.sidebarLibraryGap)
+                        .padding(.trailing, M7Layout.outerMargin)
+                        .padding(.top, M7Layout.libraryPlayerGap)
+                        .padding(.bottom, M7Layout.windowBottomInset)
+                }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-
-            Divider()
-
-            // Compact full-width player bar — the ONLY player UI.
-            PlayerBarView(viewModel: app.playback)
+            // Top padding leaves room for the traffic lights of the
+            // hidden-title-bar window; the left outer margin offsets both
+            // columns from the window edge.
+            .padding(.top, M7Layout.windowTopInset)
+            .padding(.leading, M7Layout.outerMargin)
+            // The columns reach the window's bottom edge — the SHARED
+            // anchor for the footer and the player card.
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+        .background(M7Color.windowBackground)
         .frame(minWidth: 860, minHeight: 480)
+        .background(M7WindowFit())
         .onAppear {
             // M6.3 seeded start (restart): ALL MY MUSIC is the default
             // destination on every fresh launch — even when sources are
@@ -109,7 +152,7 @@ struct ContentView: View {
                 .controlSize(.small)
             }
             .padding(.horizontal, 16)
-            .padding(.top, 10)
+            .padding(.top, M7Layout.windowTopInset)
         }
     }
 }

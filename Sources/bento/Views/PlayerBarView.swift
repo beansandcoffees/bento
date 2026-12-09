@@ -6,9 +6,12 @@ import BentoCore
 /// left-column `NowPlayingView` as a visible component (which was deleted);
 /// its control logic is carried over unchanged.
 ///
-/// Layout:
-///   [Artwork] [Title / Artist] [Prev / Play-Pause / Next]
-///   [Elapsed] [Seek] [Duration] [Volume]
+/// Layout (M7 iteration 2):
+///   Headings row (outside card): "Current Song" … "Music Controls"
+///   Card: [Artwork] [Title / Artist] [Elapsed | Seek | Duration]
+///         [Last] [Pause/Play] [Next]  [Volume icon | slider]
+/// with the button labels (Last / Pause or Play / Next) below the 30x30
+/// transport buttons.
 ///
 /// - Operates on the shared `PlaybackViewModel`: single playback state, one
 ///   audio engine, no second queue.
@@ -37,8 +40,16 @@ struct PlayerBarView: View {
 
     /// Compact embedded artwork (M5 Phase 2 spec: ≈40–48 pt).
     private let artworkSide: CGFloat = 44
-    /// Stable bar height — must not change with track text lengths.
-    private static let barHeight: CGFloat = 58
+    /// Stable card height — M7 Build 1: documented "Playbar 932x84 px"
+    /// (height as the starting value in logical points; the width resizes
+    /// with the window). Must not change with track text lengths.
+    private static let barHeight: CGFloat = 84
+    /// M7 iteration 3: enlarged transport button faces 36x36 pt.
+    private static let controlButtonSide: CGFloat = 36
+    /// Fixed width of the "Music Controls" group (3 × 36 buttons + 2 × 10
+    /// gaps + 16 spacing + 16 icon + 6 + 72 slider = 238 pt), shared by the
+    /// heading alignment and the card cluster.
+    private static let controlsAreaWidth: CGFloat = 238
 
     init(viewModel: PlaybackViewModel) {
         self.viewModel = viewModel
@@ -46,15 +57,16 @@ struct PlayerBarView: View {
     }
 
     var body: some View {
-        HStack(spacing: 12) {
-            artworkView
-            metadata
-            transportControls
-            seekCluster
-            volumeControls
+        // M7 iteration 2: the two documented area titles ("Current Song" /
+        // "Music Controls") sit ABOVE and OUTSIDE the player card, each
+        // leading-aligned with its controls group (shared fixed cluster
+        // width). The card contains the controls only. Buttons carry their
+        // labels BELOW (Last / Pause or Play / Next); Play/Pause follows the
+        // live playback state. Shuffle/Repeat remain intentionally absent.
+        VStack(alignment: .leading, spacing: 5) {
+            areaHeadings
+            playerCard
         }
-        .padding(.horizontal, 14)
-        .frame(height: Self.barHeight)
         .onAppear {
             artworkStore.update(forTrack: viewModel.currentTrack)
         }
@@ -63,11 +75,72 @@ struct PlayerBarView: View {
         }
     }
 
-    // MARK: - Artwork
+    // MARK: - Documented area titles (M7)
+
+    private func areaTitle(_ text: String) -> some View {
+        Text(text)
+            .font(M7Type.playbarAreaTitle)
+            .foregroundStyle(M7Color.textPrimary)
+    }
+
+    /// Heading row above the card: "Current Song" at the card's left edge,
+    /// "Music Controls" leading-aligned above its cluster.
+    private var areaHeadings: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 0) {
+            areaTitle("Current Song")
+            Spacer(minLength: 12)
+            areaTitle("Music Controls")
+                .frame(width: Self.controlsAreaWidth, alignment: .leading)
+        }
+        .padding(.horizontal, 14)
+    }
+
+    /// The player card: artwork + metadata + seek on the left, transport +
+    /// volume on the right. All groups are VERTICALLY CENTERED in the card
+    /// (M7 iteration 3); the transport buttons and their labels form one
+    /// centered group. The card surface is attached AFTER the layout so it
+    /// always covers the fully expanded card.
+    private var playerCard: some View {
+        HStack(alignment: .center, spacing: 12) {
+            currentSongCluster
+            Spacer(minLength: 12)
+            musicControlsCluster
+                .frame(width: Self.controlsAreaWidth, alignment: .leading)
+        }
+        .padding(.horizontal, 14)
+        .frame(height: Self.barHeight, alignment: .center)
+        .background(
+            RoundedRectangle(cornerRadius: 10)
+                .fill(M7Color.surface)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 10))
+    }
+
+    // MARK: - Documented areas (M7)
+
+    /// "Current Song" controls group: artwork, metadata, seek.
+    private var currentSongCluster: some View {
+        HStack(alignment: .center, spacing: 12) {
+            artworkView
+            metadata
+            seekCluster
+        }
+    }
+
+    /// "Music Controls" controls group: transport + volume. The fixed
+    /// width is shared with the heading alignment above.
+    private var musicControlsCluster: some View {
+        HStack(alignment: .center, spacing: 16) {
+            transportControls
+            volumeControls
+        }
+    }
+
+    // MARK: - Artwork (FigCraft "Album Cover Empty")
 
     private var artworkView: some View {
         ZStack {
-            Rectangle().fill(.quaternary)
+            Rectangle().fill(M7Color.albumCoverFill)
             if let image = artworkStore.artwork {
                 Image(image, scale: 1, orientation: .up,
                       label: Text("Album artwork"))
@@ -76,7 +149,7 @@ struct PlayerBarView: View {
             } else {
                 Image(systemName: "music.note")
                     .font(.system(size: 16))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(M7Color.albumCoverSymbol)
             }
             if artworkStore.isLoading && artworkStore.artwork == nil {
                 ProgressView()
@@ -104,12 +177,15 @@ struct PlayerBarView: View {
             HStack(spacing: 5) {
                 if let track = viewModel.currentTrack {
                     Text(track.displayTitle)
-                        .font(.subheadline.weight(.medium))
+                        // M7: Playbar "Song" — 12 pt, Regular.
+                        .font(M7Type.song)
+                        .foregroundStyle(M7Color.textPrimary)
                         .lineLimit(1)
                         .help(track.displayTitle)
                 } else {
                     Text("Nothing Playing")
-                        .font(.subheadline.weight(.medium))
+                        .font(M7Type.song)
+                        .foregroundStyle(M7Color.textPrimary)
                 }
                 if case .loading = viewModel.state {
                     ProgressView()
@@ -140,19 +216,19 @@ struct PlayerBarView: View {
             }
         } else if let artist = viewModel.currentTrack?.artist {
             Text(artist)
-                .font(.caption2)
+                .font(M7Type.song)
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
                 .help(artist)
         } else if viewModel.currentTrack == nil {
             Text("Double-click a track to play.")
-                .font(.caption2)
+                .font(M7Type.song)
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
         }
     }
 
-    // MARK: - Transport controls
+    // MARK: - Transport controls (M7: labeled 30x30 buttons)
 
     private var canNavigate: Bool { viewModel.currentTrack != nil }
 
@@ -174,30 +250,35 @@ struct PlayerBarView: View {
     /// seek slider still expands; transport controls stay always reachable
     /// at the 860 pt minimum window width.
     private var transportControls: some View {
-        HStack(spacing: 12) {
-            Button {
+        HStack(alignment: .center, spacing: 10) {
+            labeledControlButton(
+                icon: "backward.fill",
+                label: "Last",
+                iconSize: 14
+            ) {
                 viewModel.skipToPrevious()
-            } label: {
-                Image(systemName: "backward.fill")
             }
             .disabled(!canNavigate)
             .keyboardShortcut(.leftArrow, modifiers: .command)
             .accessibilityLabel("Previous track")
 
-            Button {
+            labeledControlButton(
+                icon: playIcon,
+                label: playLabel,
+                iconSize: 18
+            ) {
                 viewModel.togglePlayPause()
-            } label: {
-                Image(systemName: playIcon)
-                    .font(.system(size: 18))
             }
             .disabled(!canTogglePlay)
             .keyboardShortcut(" ", modifiers: [])
             .accessibilityLabel(playAccessibilityLabel)
 
-            Button {
+            labeledControlButton(
+                icon: "forward.fill",
+                label: "Next",
+                iconSize: 14
+            ) {
                 viewModel.skipToNext()
-            } label: {
-                Image(systemName: "forward.fill")
             }
             .disabled(!canNavigate)
             .keyboardShortcut(.rightArrow, modifiers: .command)
@@ -206,8 +287,45 @@ struct PlayerBarView: View {
         .layoutPriority(2)
     }
 
+    /// One documented playbar control: a 36×36 filled icon button with its
+    /// label rendered BELOW (12 pt Medium), button + label forming one
+    /// vertically centered group. The icon follows native SF Symbols;
+    /// Play/Pause follows the live state via `playIcon`.
+    private func labeledControlButton(
+        icon: String,
+        label: String,
+        iconSize: CGFloat,
+        action: @escaping () -> Void
+    ) -> some View {
+        VStack(spacing: 3) {
+            Button(action: action) {
+                Image(systemName: icon)
+                    .font(.system(size: iconSize, weight: .semibold))
+                    .frame(
+                        width: Self.controlButtonSide,
+                        height: Self.controlButtonSide
+                    )
+                    .background(
+                        RoundedRectangle(cornerRadius: 6)
+                            .fill(M7Color.controlButtonFill)
+                    )
+                    .foregroundStyle(M7Color.controlButtonSymbol)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            Text(label)
+                .font(M7Type.playbarButtonLabel)
+                .foregroundStyle(M7Color.textPrimary)
+        }
+    }
+
     private var playIcon: String {
         viewModel.state == .playing ? "pause.fill" : "play.fill"
+    }
+
+    /// Button label under the Play/Pause control follows the live state.
+    private var playLabel: String {
+        viewModel.state == .playing ? "Pause" : "Play"
     }
 
     private var playAccessibilityLabel: String {
@@ -218,7 +336,7 @@ struct PlayerBarView: View {
 
     private var timeText: some View {
         Text(viewModel.elapsedText)
-            .font(.caption)
+            .font(M7Type.song)
             .monospacedDigit()
             .foregroundStyle(.secondary)
             .layoutPriority(1)
@@ -263,16 +381,24 @@ struct PlayerBarView: View {
                 }
             )
             .disabled(!canSeek)
+            // M7 iteration 3: Burnt Vermilion applied LOCALLY to the active
+            // seek track (no global tint — sidebar menus stay neutral).
+            .tint(M7Color.accent)
             .layoutPriority(0)
             .accessibilityLabel("Playback position")
             .accessibilityValue("\(viewModel.elapsedText) of \(viewModel.durationText)")
             Text(viewModel.durationText)
-                .font(.caption)
+                .font(M7Type.song)
                 .monospacedDigit()
                 .foregroundStyle(.secondary)
                 .layoutPriority(1)
         }
-        .frame(minWidth: 180)
+        // M7 final: the seek track is the FIRST flexible content to shrink —
+        // the floor is 100 pt so the player's minimum width fits the 860 pt
+        // window minimum with slack (previous 180 pt floor forced the total
+        // content minimum above the window minimum and caused the symmetric
+        // overflow/clipping seen in the narrow screenshots).
+        .frame(minWidth: 100)
     }
 
     // MARK: - Volume
@@ -280,6 +406,9 @@ struct PlayerBarView: View {
     private var volumeControls: some View {
         HStack(spacing: 6) {
             Image(systemName: "speaker.wave.2.fill")
+                // Fixed width keeps the "Music Controls" cluster width exact
+                // (shared with the heading alignment above).
+                .frame(width: 16)
                 .foregroundStyle(.secondary)
                 .accessibilityHidden(true)
             Slider(
@@ -290,6 +419,9 @@ struct PlayerBarView: View {
                 in: 0 ... 1
             )
             .frame(width: 72)
+            // M7 iteration 3: Burnt Vermilion applied LOCALLY to the volume
+            // track (no global tint — sidebar menus stay neutral).
+            .tint(M7Color.accent)
             .accessibilityLabel("Volume")
         }
         .fixedSize()

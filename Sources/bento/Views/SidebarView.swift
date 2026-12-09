@@ -59,14 +59,42 @@ struct SidebarView: View {
     /// (COLLAPSED on every fresh launch; see `SourcesDisclosureState`).
     @StateObject private var sourcesDisclosure = SourcesDisclosureState()
 
+    /// M7 final: session-scoped disclosure states of the Music and
+    /// Playlists sections (EXPANDED at launch — same pattern as the Music
+    /// Sources disclosure, which keeps its own collapsed-launch rule).
+    /// Toggling only changes row visibility: navigation selection, the open
+    /// view and playback are never touched.
+    @StateObject private var musicDisclosure = SidebarSectionDisclosureState(startsExpanded: true)
+    @StateObject private var playlistsDisclosure = SidebarSectionDisclosureState(startsExpanded: true)
+
+    /// M7: selects the wordmark variant (Light/Dark SVG) for the branding
+    /// footer.
+    @Environment(\.colorScheme) private var colorScheme
+
     var body: some View {
-        ScrollView(showsIndicators: true) {
-            VStack(alignment: .leading, spacing: 0) {
-                sourcesSection
-                myMusicSection()
-                playlistsSection
+        // M7 iteration 2/3: the branding footer is pinned to the BOTTOM
+        // LEADING of the sidebar — leading edge aligned with the sidebar
+        // content (same 16 pt inset as the section headers), bottom edge
+        // aligned with the player card's bottom edge (same 12 pt inset).
+        // Build 2 evidence: the ZStack's default center alignment had
+        // centered the footer horizontally. Long sidebar content scrolls
+        // ABOVE the footer: the footer carries an opaque window-background
+        // fill and the scroll content keeps bottom clearance.
+        ZStack(alignment: .bottomLeading) {
+            ScrollView(showsIndicators: true) {
+                VStack(alignment: .leading, spacing: 0) {
+                    sourcesSection
+                    musicSection
+                    playlistsSection
+                }
+                // Clearance so the last section stays reachable above the
+                // pinned footer.
+                .padding(.bottom, 72)
             }
-            .padding(.bottom, 10)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+            brandingFooter
+                .background(M7Color.windowBackground)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         // Native naming sheet-as-alert: small, macOS-idiomatic text input for
@@ -132,7 +160,7 @@ struct SidebarView: View {
             )
 
             if sourcesDisclosure.isExpanded {
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: 12) {
                     ForEach(viewModel.sources) { source in
                         SidebarSourceRow(
                             source: source,
@@ -146,39 +174,60 @@ struct SidebarView: View {
                         }
                     }
                 }
-                .padding(.horizontal, 8)
+                .padding(.horizontal, 12)
             }
         }
-        .padding(.bottom, 8)
+        .padding(.bottom, 16)
     }
 
     private var addSourceButton: some View {
         Button {
             viewModel.addSource()
         } label: {
-            Image(systemName: "plus.circle")
+            Image(systemName: "plus")
+                // M7 iteration 3: plain plus without a circle; medium weight
+                // keeps it visible next to the uppercase section title.
+                .font(.body.weight(.medium))
+                .foregroundStyle(M7Color.textPrimary)
         }
         .buttonStyle(.borderless)
         .help("Add Music Folder…")
         .accessibilityLabel("Add Music Folder…")
     }
 
-    // MARK: - Section B: My Music
-
-    private func myMusicSection() -> some View {
+    // MARK: - Section B: Music (M7 iteration 4 rename, M7 final collapsible)
+    //
+    // Visible label only: the section header reads "Music", the entry
+    // "Songs", and the content title "Songs". The underlying navigation
+    // identity (`.myMusic`) and all stored data (the built-in curated
+    // collection + membership) are unchanged; membership menu labels
+    // ("Add to/Remove from My Music") keep the identity name.
+    //
+    // M7 final: the section is collapsible like Music Sources (session-
+    // scoped disclosure, EXPANDED at launch). Collapsing only hides the
+    // rows — the navigation selection, the open view and playback are
+    // untouched. The Songs entry uses the native `list.bullet` symbol.
+    private var musicSection: some View {
         VStack(alignment: .leading, spacing: 4) {
-            sectionHeader(title: "My Music", trailing: nil)
+            sectionHeader(
+                title: "Music",
+                trailing: nil,
+                isDisclosed: musicDisclosure.isExpanded,
+                onToggleDisclosure: { musicDisclosure.toggle() }
+            )
 
-            SidebarNavItem(
-                label: "All My Music",
-                systemImage: "music.note.list",
-                isSelected: navigation.selection == .myMusic
-            ) {
-                navigation.select(.myMusic)
+            if musicDisclosure.isExpanded {
+                SidebarNavItem(
+                    label: "Songs",
+                    systemImage: "list.bullet",
+                    isSelected: navigation.selection == .myMusic
+                ) {
+                    navigation.select(.myMusic)
+                }
+                .padding(.horizontal, 12)
             }
-            .padding(.horizontal, 8)
         }
-        .padding(.bottom, 8)
+        .padding(.bottom, 16)
     }
 
     // MARK: - Section C: Playlists (M5 Phase 4)
@@ -187,42 +236,50 @@ struct SidebarView: View {
         VStack(alignment: .leading, spacing: 4) {
             sectionHeader(
                 title: "Playlists",
-                trailing: AnyView(addPlaylistButton)
+                trailing: AnyView(addPlaylistButton),
+                isDisclosed: playlistsDisclosure.isExpanded,
+                onToggleDisclosure: { playlistsDisclosure.toggle() }
             )
 
-            VStack(alignment: .leading, spacing: 2) {
-                if playlists.playlistCount == 0 {
-                    Text("No playlists yet.\nClick ＋ to create one.")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 16)
-                }
-                ForEach(playlists.playlists) { playlist in
-                    SidebarNavItem(
-                        label: playlist.name,
-                        systemImage: "music.note.list",
-                        isSelected: navigation.selection == .playlist(playlist.id)
-                    ) {
-                        navigation.select(.playlist(playlist.id))
+            if playlistsDisclosure.isExpanded {
+                VStack(alignment: .leading, spacing: 12) {
+                    if playlists.playlistCount == 0 {
+                        Text("No playlists yet.\nClick ＋ to create one.")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 16)
                     }
-                    .contextMenu {
-                        Button("Rename…") { naming.beginRename(playlist) }
-                        Button("Delete Playlist…", role: .destructive) {
-                            deletion.pendingPlaylist = playlist
+                    ForEach(playlists.playlists) { playlist in
+                        SidebarNavItem(
+                            label: playlist.name,
+                            systemImage: "music.note.list",
+                            isSelected: navigation.selection == .playlist(playlist.id)
+                        ) {
+                            navigation.select(.playlist(playlist.id))
                         }
+                        .contextMenu {
+                            Button("Rename…") { naming.beginRename(playlist) }
+                            Button("Delete Playlist…", role: .destructive) {
+                                deletion.pendingPlaylist = playlist
+                            }
+                        }
+                        .padding(.horizontal, 12)
                     }
-                    .padding(.horizontal, 8)
                 }
+                .padding(.horizontal, 12)
             }
         }
-        .padding(.bottom, 8)
+        .padding(.bottom, 16)
     }
 
     private var addPlaylistButton: some View {
         Button {
             naming.beginCreate()
         } label: {
-            Image(systemName: "plus.circle")
+            Image(systemName: "plus")
+                // M7 iteration 3: plain plus without a circle.
+                .font(.body.weight(.medium))
+                .foregroundStyle(M7Color.textPrimary)
         }
         .buttonStyle(.borderless)
         .help("New Playlist…")
@@ -284,13 +341,15 @@ struct SidebarView: View {
         )
     }
 
-    /// Section heading. M6.3: when `onToggleDisclosure` is given, a native
-    /// disclosure chevron (Finder/NSOutlineView style: `chevron.right` ⇄
-    /// `chevron.down`) is rendered BEFORE the title and toggles the section
-    /// rows — the click target is ONLY the chevron button, never the whole
-    /// header row (the trailing control must not be nested in a tappable
-    /// ancestor). Sections without a disclosure (My Music, Playlists) are
-    /// rendered unchanged.
+    /// Section heading. M6.3/M7 final: when `onToggleDisclosure` is given,
+    /// a native disclosure chevron (Finder/NSOutlineView style:
+    /// `chevron.right` ⇄ `chevron.down`) is rendered BEFORE the title and
+    /// toggles the section rows — the click target is ONLY the chevron
+    /// button, never the whole header row (the trailing control must not be
+    /// nested in a tappable ancestor). All three sections (Music Sources,
+    /// Music, Playlists) share the same geometry, so chevrons, labels and
+    /// leading edges align across the sidebar. Help and accessibility
+    /// labels are derived from the title.
     private func sectionHeader(
         title: String,
         trailing: AnyView?,
@@ -305,30 +364,68 @@ struct SidebarView: View {
                         : "chevron.right")
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(.secondary)
-                        .frame(width: 14, height: 16)
+                        .frame(width: 16, height: 16)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.borderless)
                 .help(isDisclosed == true
-                    ? "Hide Music Sources"
-                    : "Show Music Sources")
+                    ? "Hide \(title)"
+                    : "Show \(title)")
                 .accessibilityLabel(isDisclosed == true
-                    ? "Collapse Music Sources"
-                    : "Expand Music Sources")
-                .padding(.leading, 4)
+                    ? "Collapse \(title)"
+                    : "Expand \(title)")
             }
             Text(title.uppercased())
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
+                // M7: Sidebar "Title" — 12 pt, Medium, Uppercase.
+                .font(M7Type.sidebarSectionTitle)
+                .foregroundStyle(M7Color.textPrimary)
                 .lineLimit(1)
             Spacer(minLength: 0)
             if let trailing {
                 trailing
             }
         }
-        .padding(.horizontal, 12)
+        // M7 iteration 4: slightly more internal horizontal padding on both
+        // sides (section labels and footer share the content's leading
+        // edge; source rows add their own 8 pt → 20 pt effective).
+        .padding(.horizontal, 20)
         .padding(.top, 10)
-        .padding(.bottom, 2)
+        // M7: documented "Gap between Areas title and Entries" — 16 px.
+        .padding(.bottom, 16)
+    }
+}
+
+// MARK: - Branding footer (M7 Build 1)
+
+/// Wordmark + version pinned to the bottom of the sidebar. The wordmark
+/// uses the SUPPLIED vector SVGs (one per appearance, fills baked into the
+/// files), rendered natively by AppKit's SVG engine at the documented
+/// starting width of 62 pt (aspect ratio preserved). The version is
+/// displayed SEPARATELY below the wordmark and is read from the app
+/// bundle's `CFBundleShortVersionString` with a "v" prefix.
+private extension SidebarView {
+    var brandingFooter: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if let wordmark = M7Theme.wordmarkImage(dark: colorScheme == .dark) {
+                Image(nsImage: wordmark)
+                    .resizable()
+                    .scaledToFit()
+                    // M7 final: 72 pt wide (aspect ratio preserved).
+                    .frame(width: M7Layout.wordmarkWidth)
+                    .accessibilityLabel("bentō")
+            }
+            Text(M7Theme.displayVersion)
+                .font(M7Type.versionNote)
+                .foregroundStyle(.secondary)
+                .accessibilityLabel("Version \(M7Theme.displayVersion)")
+        }
+        // M7 iteration 4: internal horizontal padding matches the section
+        // labels (content leading edge); the bottom inset uses the SHARED
+        // bottom layout reference — identical to the player card's bottom
+        // inset, so the footer bottom tracks the player card bottom (NOT
+        // the library panel's height) and stays put while resizing.
+        .padding(.horizontal, 20)
+        .padding(.bottom, M7Layout.windowBottomInset)
     }
 }
 
@@ -350,13 +447,16 @@ struct SidebarSourceRow: View {
 
     var body: some View {
         HStack(spacing: 6) {
-            statusSymbol
+            leadingSymbol
                 .frame(width: 16)
             Text(source.name)
-                .font(.body)
+                .font(M7Type.sidebarEntry)
+                .foregroundStyle(M7Color.textPrimary)
                 .lineLimit(1)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .help(source.url.path)
+            statusBadge
+                .frame(width: 12)
             Menu {
                 Button("Rescan", action: onRescan)
                 if isScanning {
@@ -366,17 +466,24 @@ struct SidebarSourceRow: View {
                 }
                 Button("Remove Source", role: .destructive, action: onRemove)
             } label: {
-                Image(systemName: "ellipsis.circle")
+                Image(systemName: "ellipsis")
+                    // M7 iteration 3: ONE plain ellipsis per source — the
+                    // duplicate popup chevron is hidden; the menu itself
+                    // (Rescan / Cancel Scan / Remove Source) is unchanged.
+                    .foregroundStyle(M7Color.textPrimary)
             }
             .controlSize(.small)
             .fixedSize()
             .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 4)
         .background(
             RoundedRectangle(cornerRadius: 5)
-                .fill(isSelected ? Color.accentColor.opacity(0.25) : .clear)
+                // M7 selection fill: visible, accent-based (NOT the
+                // documented Hover colors).
+                .fill(isSelected ? M7Color.selectionFill : .clear)
         )
         .contentShape(Rectangle())
         .onTapGesture {
@@ -394,32 +501,65 @@ struct SidebarSourceRow: View {
         return false
     }
 
+    // MARK: - Source row icons (M7 final)
+
+    /// Leading slot of every source row: the outline `folder` symbol —
+    /// folder-based sources are ALWAYS folders, including mounted network
+    /// folders (a NAS share mounted in the file system is a folder). A
+    /// dedicated server/rack symbol is RESERVED for a future explicit
+    /// server source type; no new source type is introduced in this pass.
+    /// While scanning, the transient spinner occupies the slot (meaningful
+    /// indicator); the routine scan-success state stays invisible.
+    /// Icons use the normal theme foreground color, including on selected
+    /// rows.
+    private var leadingSymbol: some View {
+        Group {
+            if isScanning {
+                ProgressView()
+                    .controlSize(.mini)
+            } else {
+                Image(systemName: "folder")
+                    .foregroundStyle(M7Color.textPrimary)
+            }
+        }
+        .frame(width: 16)
+    }
+
+    /// Reserved trailing slot for the MEANINGFUL status indicators (scan
+    /// failed / source offline / scan cancelled) so the ellipsis menu keeps
+    /// the same position across healthy and problem rows. Scanning shows
+    /// its spinner in the leading slot; routine success stays invisible.
     @ViewBuilder
-    private var statusSymbol: some View {
+    private var statusBadge: some View {
         switch scanState {
-        case .scanning:
-            ProgressView()
-                .controlSize(.mini)
-        case .completed:
-            Image(systemName: "checkmark.circle.fill")
-                .font(.caption2)
-                .foregroundStyle(.secondary)
         case .failed:
             Image(systemName: "exclamationmark.triangle.fill")
                 .font(.caption2)
                 .foregroundStyle(.secondary)
+                .help("Scan failed")
         case .unavailable:
             Image(systemName: "externaldrive.badge.exclamationmark")
                 .font(.caption2)
                 .foregroundStyle(.secondary)
+                .help(rowUnavailableHint)
         case .cancelled:
             Image(systemName: "slash.circle")
                 .font(.caption2)
                 .foregroundStyle(.secondary)
-        case .idle:
-            Image(systemName: "circle")
-                .font(.caption2)
-                .foregroundStyle(.secondary)
+                .help("Scan cancelled")
+        default:
+            Color.clear
+        }
+    }
+
+    /// Short offline hint for the status badge tooltip (full path tooltip
+    /// stays on the name).
+    private var rowUnavailableHint: String {
+        switch scanState {
+        case .unavailable(let message):
+            return message.isEmpty ? "Source not available" : message
+        default:
+            return "Source not available"
         }
     }
 }
@@ -449,6 +589,28 @@ internal final class SourcesDisclosureState: ObservableObject {
     }
 }
 
+// MARK: - Sidebar section disclosure states (M7 final)
+
+/// Session-scoped disclosure state of a collapsible sidebar section (M7
+/// final: Music and Playlists join Music Sources). Same pattern as the
+/// source-section store: an ObservableObject beside the view instead of
+/// `@State` (toolchain note: no `SwiftUIMacros` plugin). Toggling ONLY
+/// changes row visibility — navigation selection, the open view and
+/// playback are never touched, and a selected row keeps its highlight
+/// after re-expanding.
+@MainActor
+final class SidebarSectionDisclosureState: ObservableObject {
+    @Published var isExpanded: Bool
+
+    init(startsExpanded: Bool) {
+        isExpanded = startsExpanded
+    }
+
+    func toggle() {
+        isExpanded.toggle()
+    }
+}
+
 // MARK: - Generic navigation item (Section B — extensible later)
 
 /// Single selectable navigation row (plain views — see the NSTableView note
@@ -463,9 +625,13 @@ private struct SidebarNavItem: View {
         HStack(spacing: 6) {
             Image(systemName: systemImage)
                 .frame(width: 16)
-                .foregroundStyle(.secondary)
+                // M7 iteration 2: text AND icon use the normal theme
+                // foreground on selected items (no orange/accent text);
+                // the visible selection comes from the background fill.
+                .foregroundStyle(M7Color.textPrimary)
             Text(label)
-                .font(.body)
+                .font(M7Type.sidebarEntry)
+                .foregroundStyle(M7Color.textPrimary)
                 .lineLimit(1)
             Spacer(minLength: 0)
         }
@@ -473,7 +639,9 @@ private struct SidebarNavItem: View {
         .padding(.vertical, 4)
         .background(
             RoundedRectangle(cornerRadius: 5)
-                .fill(isSelected ? Color.accentColor.opacity(0.25) : .clear)
+                // M7 selection fill: visible, accent-based (NOT the
+                // documented Hover colors); shared with the table rows.
+                .fill(isSelected ? M7Color.selectionFill : .clear)
         )
         .contentShape(Rectangle())
         .onTapGesture(perform: onSelect)

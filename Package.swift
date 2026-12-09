@@ -21,10 +21,19 @@ let package = Package(
             path: "Sources/BentoCore"
         ),
         // Thin executable: app entry point + SwiftUI views.
+        // M7 Build 1: bundled resources — IBM Plex Mono fonts (+ OFL license)
+        // and the bentō wordmark SVGs. `.copy` preserves the Fonts/ and
+        // Branding/ subdirectory layout inside the generated resource bundle
+        // (bento_bento.bundle), which the M7 theme loads via explicit
+        // subdirectory lookups.
         .executableTarget(
             name: "bento",
             dependencies: ["BentoCore"],
-            path: "Sources/bento"
+            path: "Sources/bento",
+            resources: [
+                .copy("Fonts"),
+                .copy("Branding")
+            ]
         ),
         .testTarget(
             name: "bentoTests",

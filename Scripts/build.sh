@@ -104,6 +104,22 @@ EOF
 
 plutil -lint "$PLIST"
 
+# --- Bundled resources (M7 Build 1) ---------------------------------------------
+# The SwiftPM resource bundle (bento_bento.bundle) carries the bundled IBM
+# Plex Mono fonts (+ OFL license) and the bentō wordmark SVGs. Bundle.module
+# resolves it relative to the main bundle's Resources directory, so it must
+# be copied into the .app BEFORE code signing.
+echo "▶ Copying bundled resources (fonts, branding)"
+RESOURCES_DIR="$APP_DIR/Contents/Resources"
+mkdir -p "$RESOURCES_DIR"
+BENTO_BUNDLE="$(swift build -c release --arch arm64 --show-bin-path)/bento_bento.bundle"
+if [ ! -d "$BENTO_BUNDLE" ]; then
+  echo "ERROR: resource bundle not found at $BENTO_BUNDLE" >&2
+  exit 1
+fi
+rm -rf "$RESOURCES_DIR/bento_bento.bundle"
+cp -R "$BENTO_BUNDLE" "$RESOURCES_DIR/"
+
 # --- Ad-hoc code signing ---------------------------------------------------------
 echo "▶ Ad-hoc code signing"
 codesign --force --strict --sign - "$APP_DIR"

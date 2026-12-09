@@ -10,6 +10,17 @@ struct BentoApp: App {
     /// instead of crashing startup.
     @StateObject private var appModel = AppModel()
 
+    /// M7 Build 1: the bundled IBM Plex Mono files are registered ONCE per
+    /// process here, before any view resolves an `M7Type` style. The
+    /// registration reads the font files from the SwiftPM resource bundle
+    /// (`bento_bento.bundle`) inside the .app, so the UI type never depends
+    /// on system-installed font copies. Idempotent (already-registered is
+    /// tolerated); failures degrade to system-font rendering and are caught
+    /// by the M7 font tests.
+    init() {
+        M7Theme.registerBundledFonts()
+    }
+
     var body: some Scene {
         // Product decision (M5 Phase 6, follow-up): bentō is intentionally a
         // SINGLE-WINDOW application. The native SwiftUI `Window` scene
@@ -28,9 +39,24 @@ struct BentoApp: App {
         //
         // `.contentMinSize` makes the scene enforce the content's minimum
         // frame (860 × 480, set inside `ContentView`) at the window level.
+        //
+        // M7 iteration 2:
+        // - `.hiddenTitleBar` hides the visible "bentō" title and lets the
+        //   app background continue behind the title-bar area. The NATIVE
+        //   traffic lights, window dragging, resizing and frame restoration
+        //   are preserved; the content keeps top padding for the controls.
+        // - `.defaultSize` applies the documented initial size ONLY when no
+        //   saved window geometry exists (bentō restores the last frame;
+        //   a saved geometry always wins). `M7WindowFit` clamps the frame
+        //   into the available display on smaller screens.
         Window("bentō", id: "main") {
             ContentView(app: appModel)
         }
+        .windowStyle(.hiddenTitleBar)
         .windowResizability(.contentMinSize)
+        .defaultSize(
+            width: M7Theme.initialWindowSize.width,
+            height: M7Theme.initialWindowSize.height
+        )
     }
 }
