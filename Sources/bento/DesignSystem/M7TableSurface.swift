@@ -287,6 +287,15 @@ final class M7TableSurfaceController {
             // well (verified in the isolated runtime session: the hairline
             // sits at the row's bottom edge, not at its top).
             ruleLayer.isHidden = geometricRow != lastRow || geometricRow < 0
+            // Appearance changes re-resolve the dynamic rule color too —
+            // the layer captured the color at creation time, so a stale
+            // Light/Dark hairline would otherwise survive a theme switch
+            // until the view is recreated. Compare-then-write keeps the
+            // frequent passes idempotent.
+            let ruleColor = M7Color.rowSeparatorCG.cgColor
+            if ruleLayer.backgroundColor != ruleColor {
+                ruleLayer.backgroundColor = ruleColor
+            }
             // Reuse hook: a relocated view re-runs this pass immediately
             // (see the RECYCLING STALENESS FIX note above).
             ensureFrameObservation(rowView, table: table)
@@ -338,9 +347,28 @@ final class M7TableSurfaceController {
         )
     }
 
+    /// Re-colors a captured header title so it re-resolves on EVERY draw:
+    /// SwiftUI resolves the header cell's attributed foreground ONCE at
+    /// capture time — after a theme switch the stale resolved color stayed
+    /// baked in (observed: nearly-white labels on the pale ivory header
+    /// after returning from Dark). Every attribute is kept EXCEPT the
+    /// foreground, which becomes the DYNAMIC native secondary label color,
+    /// resolved per active appearance at draw time. Drawing-only change:
+    /// no font, text, column or layout geometry is touched.
+    static func appearanceIndependentTitle(
+        from attributed: NSAttributedString
+    ) -> NSAttributedString {
+        let result = NSMutableAttributedString(attributedString: attributed)
+        result.addAttribute(
+            .foregroundColor,
+            value: NSColor.secondaryLabelColor,
+            range: NSRange(location: 0, length: result.length)
+        )
+        return result
+    }
+
     /// Hides the table's private native separator-drawing subviews
     /// (`_NSTableRowSeparatorDrawingView`): SwiftUI's `Table` draws its own
-    /// inset row separators even with `.plain` style and an empty grid
     /// mask, producing a second, shorter line slightly above the real row
     /// boundary. The visible rule is the full-width row-layer hairline
     /// painted by `syncRowSurface`; `.listRowSeparator(.hidden)` removes
@@ -364,7 +392,9 @@ final class M7TableSurfaceController {
 /// FULL header band (rows scrolling beneath it disappear behind it), then
 /// draws only the column titles (the superclass paints the white
 /// `headerColor` band). Column titles are drawn from the header cells'
-/// attributed strings, so font/attributes stay the system ones; the title
+/// attributed strings — re-colored per ACTIVE appearance on every draw
+/// (see `appearanceIndependentTitle`), so the labels never keep a stale
+/// theme color; font/attributes stay the system ones and the title
 /// column rects match the table's cell rects exactly. Sorting is not used
 /// by this table (no sort descriptors), so no indicator drawing is needed.
 /// Column resize tracking lives in NSTableHeaderView's hit-testing, which
@@ -380,7 +410,12 @@ final class M7TableHeaderView: NSTableHeaderView {
             let rect = headerRect(ofColumn: index)
             guard rect.intersects(dirtyRect) else { continue }
             guard let cell = tableView?.tableColumns[index].headerCell else { continue }
-            let title = cell.attributedStringValue
+            // Re-resolve the title color for the ACTIVE appearance (the
+            // captured attributed string keeps a stale resolved color
+            // across theme switches otherwise).
+            let title = M7TableSurfaceController.appearanceIndependentTitle(
+                from: cell.attributedStringValue
+            )
             if !title.string.isEmpty {
                 let size = title.size()
                 let origin = NSPoint(x: rect.minX + 4, y: rect.midY - size.height / 2)
@@ -416,6 +451,17 @@ struct M7TableSurfaceStyler: NSViewRepresentable {
         /// The table currently KVO-observed.
         private var observedTable: NSTableView?
         private var observations: [NSKeyValueObservation] = []
+        /// Appearance-observation hook (feat/sidebar-appearance-settings):
+        /// an effectiveAppearance change re-resolves every DYNAMIC color
+        /// — but the row-layer fills and rules hold CGColor SNAPSHOTS, so
+        /// the surface pass must re-run right away. Without this hook the
+        /// 0.25 s guard timer would eventually catch up, which is not the
+        /// documented "immediately" contract for a theme switch. Fires for
+        /// BOTH sources of change: an explicit Light/Dark selection in the
+        /// Settings panel and a macOS appearance switch while System is
+        /// selected (NSApplication.appearance = nil only clears the
+        /// override; the effective appearance is what actually changes).
+        private var appearanceObservation: NSKeyValueObservation?
 
         override func layout() {
             super.layout()
@@ -429,7 +475,26 @@ struct M7TableSurfaceStyler: NSViewRepresentable {
                     self?.styleEnclosedTables()
                 }
             }
+            ensureAppearanceObservation()
             restartGuard()
+        }
+
+        /// One KVO observation per styling view, installed on the shared
+        /// application object. Retires with the view (the observation is
+        /// dropped together with the view's other state in `restartGuard`'s
+        /// reset path is NOT used here — the observation itself keeps no
+        /// strong reference to `self`, so a stale observation is harmless;
+        /// it is simply replaced when the view re-enters a window).
+        private func ensureAppearanceObservation() {
+            guard appearanceObservation == nil else { return }
+            appearanceObservation = NSApp?.observe(
+                \.effectiveAppearance, options: []
+            ) { [weak self] _, _ in
+                MainActor.assumeIsolated {
+                    guard let self, self.window != nil else { return }
+                    self.styleEnclosedTables()
+                }
+            }
         }
 
         private func restartGuard() {

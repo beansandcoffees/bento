@@ -60,7 +60,8 @@ struct ContentView: View {
                 SidebarView(
                     viewModel: library,
                     navigation: app.navigation,
-                    playlists: app.playlists
+                    playlists: app.playlists,
+                    appearance: app.appearance
                 )
                     .frame(width: Self.sidebarWidth)
 

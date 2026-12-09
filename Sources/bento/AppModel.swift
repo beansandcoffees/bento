@@ -58,6 +58,11 @@ final class AppModel: ObservableObject {
     let collections: CollectionsViewModel
     /// Playlist management owner (same store as `library`).
     let playlists: PlaylistsViewModel
+    /// Appearance preference (feat/sidebar-appearance-settings): loads the
+    /// persisted Theme choice in `init` (applying it immediately so a
+    /// pinned Light/Dark survives the relaunch) and owns every later
+    /// change. App-scoped ONCE — the application appearance is process-wide.
+    let appearance: AppearanceSettingsModel
 
     /// Builds the complete, wired model graph. The store MUST already be in
     /// its boot state (unloaded) — `MusicLibraryViewModel.init` performs the
@@ -81,6 +86,13 @@ final class AppModel: ObservableObject {
         // uses this link to refresh playlist observers (and to remove the
         // entries from session playlists in session-only mode).
         collections.playlists = self.playlists
+
+        // Appearance preference (feat/sidebar-appearance-settings): the
+        // persisted choice is loaded and applied HERE, before any window
+        // resolves a token color — no Light/Dark flash on relaunch. Only
+        // the application appearance is touched; library, playback and
+        // navigation are unaffected.
+        self.appearance = AppearanceSettingsModel()
 
         // D1 wiring (previously done in `ContentView.onAppear`): the removal
         // of a source first updates playback (stop-or-continue), then routes

@@ -42,11 +42,21 @@ import BentoCore
 /// M6.4: "Remove Source" always asks for explicit confirmation first — the
 /// dialog explains the atomic cascade (songs leave All My Music and all
 /// playlists) and that original files are never touched.
+///
+/// Settings (feat/sidebar-appearance-settings): a gear button in the
+/// branding footer (right side of the version row) opens the temporary
+/// Settings panel, which REPLACES the visible navigation while open. The
+/// navigation is only opacity-hidden (kept mounted), so its scroll
+/// position and selection survive open/close; the footer (wordmark +
+/// version) stays in place in both modes.
 struct SidebarView: View {
     @ObservedObject var viewModel: MusicLibraryViewModel
     @ObservedObject var navigation: LibraryNavigationModel
     /// M5 Phase 4: playlist records + all playlist CRUD operations.
     @ObservedObject var playlists: PlaylistsViewModel
+    /// Appearance preference (feat/sidebar-appearance-settings): the
+    /// Settings panel's Theme radio group binds to it.
+    @ObservedObject var appearance: AppearanceSettingsModel
 
     /// Naming dialog state (create OR rename; `@State` is unavailable in
     /// this toolchain — see the notes on `LibraryNavigationModel`).
@@ -66,6 +76,11 @@ struct SidebarView: View {
     /// view and playback are never touched.
     @StateObject private var musicDisclosure = SidebarSectionDisclosureState(startsExpanded: true)
     @StateObject private var playlistsDisclosure = SidebarSectionDisclosureState(startsExpanded: true)
+
+    /// Settings panel presentation (feat/sidebar-appearance-settings):
+    /// session-scoped, NOT persisted — every launch starts on the
+    /// navigation. Opening/closing only flips this flag.
+    @StateObject private var settingsPanel = SettingsPanelState()
 
     /// M7: selects the wordmark variant (Light/Dark SVG) for the branding
     /// footer.
@@ -92,6 +107,25 @@ struct SidebarView: View {
                 .padding(.bottom, 72)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            // Settings open: the navigation is hidden but KEPT MOUNTED so
+            // its scroll position and selection survive the open/close
+            // round trip. Hit testing is disabled while hidden (only the
+            // panel is interactive) and it is removed from the
+            // accessibility tree (VoiceOver sees only the panel).
+            .opacity(settingsPanel.isPresented ? 0 : 1)
+            .allowsHitTesting(!settingsPanel.isPresented)
+            .accessibilityHidden(settingsPanel.isPresented)
+
+            if settingsPanel.isPresented {
+                // The panel carries its own opaque window-background fill
+                // and fully covers the navigation beneath it. It spans the
+                // same column above the pinned footer.
+                SettingsPanelView(
+                    appearance: appearance,
+                    onClose: { settingsPanel.isPresented = false }
+                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
 
             brandingFooter
                 .background(M7Color.windowBackground)
@@ -419,10 +453,17 @@ private extension SidebarView {
                     .frame(width: M7Layout.wordmarkWidth)
                     .accessibilityLabel("bentō")
             }
-            Text(M7Theme.displayVersion)
-                .font(M7Type.versionNote)
-                .foregroundStyle(.secondary)
-                .accessibilityLabel("Version \(M7Theme.displayVersion)")
+            // Version row (feat/sidebar-appearance-settings): the gear
+            // button shares this row on the TRAILING edge — same row, same
+            // visual line as the version note.
+            HStack(spacing: 8) {
+                Text(M7Theme.displayVersion)
+                    .font(M7Type.versionNote)
+                    .foregroundStyle(.secondary)
+                    .accessibilityLabel("Version \(M7Theme.displayVersion)")
+                Spacer(minLength: 0)
+                settingsButton
+            }
         }
         // M7 iteration 4: internal horizontal padding matches the section
         // labels (content leading edge); the bottom inset uses the SHARED
@@ -431,6 +472,27 @@ private extension SidebarView {
         // the library panel's height) and stays put while resizing.
         .padding(.horizontal, 20)
         .padding(.bottom, M7Layout.windowBottomInset)
+    }
+
+    /// Gear button (feat/sidebar-appearance-settings): opens the temporary
+    /// Settings panel — the shared compact `M7IconButton` (same style and
+    /// hit area as the panel's close button).
+    ///
+    /// While Settings is open the gear is HIDDEN but its frame is
+    /// reserved (opacity, not conditional removal): the version row keeps
+    /// its exact geometry, so closing the panel shows the gear again with
+    /// NO footer layout shift. Hidden also for hit testing and the
+    /// accessibility tree (VoiceOver sees only the open panel).
+    private var settingsButton: some View {
+        M7IconButton(
+            systemImage: "gearshape",
+            accessibilityDescription: "Open Settings",
+            helpText: "Open Settings",
+            action: { settingsPanel.isPresented = true }
+        )
+        .opacity(settingsPanel.isPresented ? 0 : 1)
+        .allowsHitTesting(!settingsPanel.isPresented)
+        .accessibilityHidden(settingsPanel.isPresented)
     }
 }
 

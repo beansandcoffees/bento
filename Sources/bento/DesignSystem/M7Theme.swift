@@ -139,6 +139,14 @@ enum M7Type {
     /// intentionally dropped; headings stay Medium).
     static var playbarButtonLabel: Font { regular(12) }
 
+    /// Settings panel heading (feat/sidebar-appearance-settings): 20 pt,
+    /// Medium — the compact 190 pt sidebar column cannot carry the 60 pt
+    /// content-header scale, and the panel title must not be a native
+    /// system font. Same bundled IBM Plex Mono Medium as every other
+    /// heading (mockup evidence: prominent panel title over the narrow
+    /// column).
+    static var settingsPanelTitle: Font { medium(20) }
+
     /// Version note under the wordmark: 10 pt Regular (M7 final product
     /// decision).
     static var versionNote: Font { regular(10) }
@@ -205,6 +213,20 @@ extension M7Color {
     static let rowSeparator = dynamic(
         light: Color(hex: 0x302F2B).opacity(0.1),
         dark: Color(hex: 0xFBFAF6).opacity(0.1)
+    )
+
+    // Icon buttons (Settings gear + close): hover/pressed fills derived
+    // from the Font & symbols color — the same derivation pattern as the
+    // album-cover tokens (12 % / 20 %), visible on BOTH surfaces the
+    // buttons sit on (window background and card surface) in Light and
+    // Dark. Panel-only tokens; no other control uses them.
+    static let iconButtonHoverFill = dynamic(
+        light: Color(hex: 0x302F2B).opacity(0.12),
+        dark: Color(hex: 0xFBFAF6).opacity(0.12)
+    )
+    static let iconButtonPressedFill = dynamic(
+        light: Color(hex: 0x302F2B).opacity(0.2),
+        dark: Color(hex: 0xFBFAF6).opacity(0.2)
     )
 
     /// The same row rule as an AppKit color for the row-layer hairline
