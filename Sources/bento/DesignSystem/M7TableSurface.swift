@@ -1,4 +1,5 @@
 import AppKit
+import ObjectiveC
 import SwiftUI
 
 
@@ -219,11 +220,33 @@ final class M7TableSurfaceController {
 
     /// Row surface pass: paints the Vermilion selection fill AND the
     /// full-width bottom rule on each ROW VIEW's layer. Both derive from
-    /// `rowView.bounds` in the SAME pass, so the band and the rules share
+    /// `rowView.bounds` in the same pass, so the band and the rules share
     /// exactly the same row boundaries (no vertical offset). The rule is
     /// omitted beneath the actual last row (`numberOfRows - 1`), so there
     /// is exactly one separator between adjacent tracks and nothing under
     /// the last track — independent of which rows are currently visible.
+    ///
+    /// The pass enumerates the REALIZED ROW VIEWS directly (subview tree)
+    /// instead of asking for views per row index: AppKit RECYCLES row views
+    /// during scrolling, and a recycled view is reachable through the
+    /// row↔view mapping only in AppKit's own moment — while it always
+    /// RENDERS at its current frame. The selection fill is therefore decided
+    /// from the GEOMETRIC row (`row(at:)` of the view's actual frame), never
+    /// from the mapping: wherever the view is right now, that is what is on
+    /// screen.
+    ///
+    /// RECYCLING STALENESS FIX (verified in the isolated runtime fixture at
+    /// 120 Hz): without an extra hook, a recycled view kept its previous
+    /// row's orange fill for up to one guard-timer interval (~0.25 s) — the
+    /// selected top row's view was relocated to a freshly entering row near
+    /// the viewport BOTTOM edge and rendered there as a full-width orange
+    /// band (measured: 110–350 ms, exactly the reported flash; no selection
+    /// change and no SwiftUI re-assertion occurs during the gesture, so
+    /// nothing else triggered a correction). Each row view now carries a
+    /// frame-change observation (see `ensureFrameObservation`), so the
+    /// relocation itself re-runs this pass in the same transaction and the
+    /// fill is re-derived from the view's new geometry before the next Core
+    /// Animation commit.
     ///
     /// Row-layer rules are full width BY CONSTRUCTION: row views always
     /// span the whole table width, while per-cell rules stop short whenever
@@ -233,11 +256,16 @@ final class M7TableSurfaceController {
     static func syncRowSurface(_ table: NSTableView) {
         let selected = table.selectedRowIndexes
         let lastRow = table.numberOfRows - 1
-        for row in 0..<min(table.numberOfRows, 512) {
-            guard let rowView = table.rowView(atRow: row, makeIfNecessary: false) else { continue }
+        for rowView in realizedRowViews(of: table) {
             if !rowView.wantsLayer { rowView.wantsLayer = true }
             guard let layer = rowView.layer else { continue }
-            layer.backgroundColor = selected.contains(row)
+            // The row this view ACTUALLY renders at right now. `row(at:)` is
+            // pure geometry (row rects from the row heights), so a view in
+            // transit during recycling resolves to its NEW row, and a view
+            // outside the data rows (filler/transient) resolves to -1.
+            let geometricRow = table.row(at: NSPoint(x: 1, y: rowView.frame.midY))
+            let isSelected = geometricRow >= 0 && selected.contains(geometricRow)
+            layer.backgroundColor = isSelected
                 ? M7Color.selectionFillCG.cgColor
                 : NSColor.clear.cgColor
             // The full-width rule at the row's bottom edge. Managed as a
@@ -258,8 +286,56 @@ final class M7TableSurfaceController {
             // Coordinates of a layer-backed flipped view are flipped as
             // well (verified in the isolated runtime session: the hairline
             // sits at the row's bottom edge, not at its top).
-            ruleLayer.isHidden = row == lastRow
+            ruleLayer.isHidden = geometricRow != lastRow || geometricRow < 0
+            // Reuse hook: a relocated view re-runs this pass immediately
+            // (see the RECYCLING STALENESS FIX note above).
+            ensureFrameObservation(rowView, table: table)
         }
+    }
+
+    /// Every realized row view of the table (the full subview tree — row
+    /// views are what AppKit composites; anything pooled/detached cannot
+    /// render and needs no correction).
+    private static func realizedRowViews(of table: NSTableView) -> [NSTableRowView] {
+        var result: [NSTableRowView] = []
+        var stack: [NSView] = table.subviews
+        while let view = stack.popLast() {
+            if let rowView = view as? NSTableRowView { result.append(rowView) }
+            stack.append(contentsOf: view.subviews)
+        }
+        return result
+    }
+
+    /// Key for the per-row-view frame observation (associated object, so the
+    /// observation's lifetime is bound to the view it watches).
+    private static var frameObservationKey: UInt8 = 0
+
+    /// Re-sync hook for ROW VIEW RECYCLING. AppKit relocates a recycled row
+    /// view to its new row BEFORE the next Core Animation commit; a frame
+    /// change is the exact moment the view's rendered geometry (and thus its
+    /// correct fill) changes. The observation re-runs `syncRowSurface`
+    /// synchronously at that moment — formerly selected views lose their
+    /// stale orange fill, and newly selected rows gain theirs, both before
+    /// anything is displayed.
+    ///
+    /// Lifetime: the token is attached to the observed view via
+    /// `objc_setAssociatedObject`. `NSKeyValueObservation` invalidates
+    /// automatically when the observed object (or the token) deallocates —
+    /// recycled views therefore clean up after themselves, and no observer
+    /// survives a table swap.
+    private static func ensureFrameObservation(_ rowView: NSView, table: NSTableView) {
+        guard objc_getAssociatedObject(rowView, &frameObservationKey) == nil else { return }
+        rowView.postsFrameChangedNotifications = true
+        weak var weakTable = table
+        let observation = rowView.observe(\.frame, options: []) { _, _ in
+            MainActor.assumeIsolated {
+                guard let table = weakTable, table.window != nil else { return }
+                syncRowSurface(table)
+            }
+        }
+        objc_setAssociatedObject(
+            rowView, &frameObservationKey, observation, .OBJC_ASSOCIATION_RETAIN_NONATOMIC
+        )
     }
 
     /// Hides the table's private native separator-drawing subviews
