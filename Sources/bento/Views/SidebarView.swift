@@ -32,8 +32,9 @@ import BentoCore
 /// Source management logic is untouched — all actions delegate to the
 /// existing `MusicLibraryViewModel`.
 ///
-/// M6.3: the Music Sources section is collapsible (native disclosure
-/// chevron, collapsed on every fresh launch). Its toggle is purely
+/// M6.3: the Music Sources section is collapsible via ONE disclosure
+/// button (chevron + section title, collapsed on every fresh launch).
+/// Its toggle is purely
 /// visible-state: the registered sources, their scans and the ONE
 /// navigation selection are never touched, so a selected source keeps its
 /// content even while its row is hidden. All My Music and the Playlists
@@ -181,8 +182,9 @@ struct SidebarView: View {
 
     // MARK: - Section A: Music Sources
 
-    /// M6.3: the source ROWS are collapsible (disclosure chevron in the
-    /// header, collapsed by default). The toggle ONLY changes this section's
+    /// M6.3: the source ROWS are collapsible (disclosure button in the
+    /// header: chevron AND section title, collapsed by default). The
+    /// toggle ONLY changes this section's
     /// visibility — the authoritative navigation selection lives in
     /// `LibraryNavigationModel` and is untouched, so a selected source keeps
     /// its content view (and identity highlight after re-expanding) even
@@ -219,18 +221,17 @@ struct SidebarView: View {
     }
 
     private var addSourceButton: some View {
-        Button {
-            viewModel.addSource()
-        } label: {
-            Image(systemName: "plus")
-                // M7 iteration 3: plain plus without a circle; medium weight
-                // keeps it visible next to the uppercase section title.
-                .font(.body.weight(.medium))
-                .foregroundStyle(M7Color.textPrimary)
-        }
-        .buttonStyle(.borderless)
-        .help("Add Music Folder…")
-        .accessibilityLabel("Add Music Folder…")
+        // Shared compact icon button (fix/sidebar-interaction): the SAME
+        // rest look, hover/pressed fills, 24 × 24 pt hit area and
+        // pointing-hand cursor as the Settings gear. The Add Music Source
+        // flow (native folder picker) is untouched. This stays a SIBLING
+        // of the section's disclosure button — it must never toggle it.
+        M7IconButton(
+            systemImage: "plus",
+            accessibilityDescription: "Add Music Folder…",
+            helpText: "Add Music Folder…",
+            action: { viewModel.addSource() }
+        )
     }
 
     // MARK: - Section B: Music (M7 iteration 4 rename, M7 final collapsible)
@@ -317,17 +318,17 @@ struct SidebarView: View {
     }
 
     private var addPlaylistButton: some View {
-        Button {
-            naming.beginCreate()
-        } label: {
-            Image(systemName: "plus")
-                // M7 iteration 3: plain plus without a circle.
-                .font(.body.weight(.medium))
-                .foregroundStyle(M7Color.textPrimary)
-        }
-        .buttonStyle(.borderless)
-        .help("New Playlist…")
-        .accessibilityLabel("New Playlist…")
+        // Shared compact icon button (fix/sidebar-interaction): the SAME
+        // rest look, hover/pressed fills, 24 × 24 pt hit area and
+        // pointing-hand cursor as the Settings gear. The shared playlist
+        // dialog flow (create/rename) is untouched. This stays a SIBLING
+        // of the section's disclosure button — it must never toggle it.
+        M7IconButton(
+            systemImage: "plus",
+            accessibilityDescription: "New Playlist…",
+            helpText: "New Playlist…",
+            action: { naming.beginCreate() }
+        )
     }
 
     // MARK: - Playlist naming / deletion plumbing
@@ -420,15 +421,19 @@ struct SidebarView: View {
         )
     }
 
-    /// Section heading. M6.3/M7 final: when `onToggleDisclosure` is given,
-    /// a native disclosure chevron (Finder/NSOutlineView style:
-    /// `chevron.right` ⇄ `chevron.down`) is rendered BEFORE the title and
-    /// toggles the section rows — the click target is ONLY the chevron
-    /// button, never the whole header row (the trailing control must not be
-    /// nested in a tappable ancestor). All three sections (Music Sources,
+    /// Section heading. M6.3/M7 final + fix/sidebar-interaction: when
+    /// `onToggleDisclosure` is given, ONE borderless button renders the
+    /// native disclosure chevron (Finder/NSOutlineView style:
+    /// `chevron.right` ⇄ `chevron.down`) AND the uppercase section title
+    /// as its combined label — clicking the chevron, the title or the gap
+    /// between them toggles the section rows EXACTLY ONCE (a single
+    /// button, no nested gestures). The trailing control (Plus) remains a
+    /// SIBLING outside this button, so it can never trigger the toggle
+    /// (no nested tappable ancestor). All three sections (Music Sources,
     /// Music, Playlists) share the same geometry, so chevrons, labels and
-    /// leading edges align across the sidebar. Help and accessibility
-    /// labels are derived from the title.
+    /// leading edges align across the sidebar. The tooltip is derived
+    /// from the title; VoiceOver reads the section title as the element
+    /// label and the disclosure state (Expanded/Collapsed) as its value.
     private func sectionHeader(
         title: String,
         trailing: AnyView?,
@@ -438,27 +443,45 @@ struct SidebarView: View {
         HStack(spacing: 6) {
             if let onToggleDisclosure {
                 Button(action: onToggleDisclosure) {
-                    Image(systemName: isDisclosed == true
-                        ? "chevron.down"
-                        : "chevron.right")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 16, height: 16)
-                        .contentShape(Rectangle())
+                    HStack(spacing: 6) {
+                        Image(systemName: isDisclosed == true
+                            ? "chevron.down"
+                            : "chevron.right")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 16, height: 16)
+                        Text(title.uppercased())
+                            // M7: Sidebar "Title" — 12 pt, Medium, Uppercase.
+                            .font(M7Type.sidebarSectionTitle)
+                            .foregroundStyle(M7Color.textPrimary)
+                            .lineLimit(1)
+                            // The full section title must NEVER compress:
+                            // it claims its ideal width FIRST and the
+                            // trailing spacer absorbs what remains (the
+                            // sidebar budget is fixed — see below).
+                            .layoutPriority(1)
+                    }
+                    // The FULL combined label is the click target,
+                    // including the gap between chevron and title.
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.borderless)
                 .help(isDisclosed == true
                     ? "Hide \(title)"
                     : "Show \(title)")
-                .accessibilityLabel(isDisclosed == true
-                    ? "Collapse \(title)"
-                    : "Expand \(title)")
+                // VoiceOver: section title + disclosure state on ONE
+                // element (the state change is announced on toggle).
+                .accessibilityLabel(title)
+                .accessibilityValue(isDisclosed == true
+                    ? "Expanded"
+                    : "Collapsed")
+            } else {
+                Text(title.uppercased())
+                    // M7: Sidebar "Title" — 12 pt, Medium, Uppercase.
+                    .font(M7Type.sidebarSectionTitle)
+                    .foregroundStyle(M7Color.textPrimary)
+                    .lineLimit(1)
             }
-            Text(title.uppercased())
-                // M7: Sidebar "Title" — 12 pt, Medium, Uppercase.
-                .font(M7Type.sidebarSectionTitle)
-                .foregroundStyle(M7Color.textPrimary)
-                .lineLimit(1)
             Spacer(minLength: 0)
             if let trailing {
                 trailing
@@ -467,7 +490,21 @@ struct SidebarView: View {
         // M7 iteration 4: slightly more internal horizontal padding on both
         // sides (section labels and footer share the content's leading
         // edge; source rows add their own 8 pt → 20 pt effective).
-        .padding(.horizontal, 20)
+        //
+        // fix/sidebar-interaction review pass: the TRAILING inset is
+        // 10 pt tighter than the leading inset. The 24 × 24 pt Plus hit
+        // areas (double the previous glyph-sized targets) pushed the
+        // header row past the FIXED 190 pt sidebar budget (ContentView)
+        // and truncated "MUSIC SOURCES" — at EVERY window width, because
+        // the sidebar column width never changes with the window. With
+        // the tighter trailing inset the title (≈ 94 pt at 13 mono
+        // characters) + chevron + spacings + the 24 pt Plus target fit on
+        // ONE line with clear space before the Plus button; both Plus
+        // buttons keep the same inset and stay aligned, and the footer
+        // gear uses the SAME 10 pt trailing inset (same horizontal
+        // position).
+        .padding(.leading, 20)
+        .padding(.trailing, 10)
         .padding(.top, 10)
         // M7: documented "Gap between Areas title and Entries" — 16 px.
         .padding(.bottom, 16)
@@ -510,7 +547,12 @@ private extension SidebarView {
         // bottom layout reference — identical to the player card's bottom
         // inset, so the footer bottom tracks the player card bottom (NOT
         // the library panel's height) and stays put while resizing.
-        .padding(.horizontal, 20)
+        // fix/sidebar-interaction review pass: the TRAILING inset is the
+        // same 10 pt the section headers use, so the gear shares the
+        // EXACT horizontal position of the Plus buttons' right edges
+        // (the version text keeps the leading 20 pt).
+        .padding(.leading, 20)
+        .padding(.trailing, 10)
         .padding(.bottom, M7Layout.windowBottomInset)
     }
 
@@ -523,12 +565,17 @@ private extension SidebarView {
     /// its exact geometry, so closing the panel shows the gear again with
     /// NO footer layout shift. Hidden also for hit testing and the
     /// accessibility tree (VoiceOver sees only the open panel).
+    /// fix/sidebar-interaction: while hidden it reports
+    /// `isInteractive: false`, so the pointing-hand cursor is restored at
+    /// the exact moment input stops — a hover-exit event cannot be
+    /// delivered while hit testing is disabled.
     private var settingsButton: some View {
         M7IconButton(
             systemImage: "gearshape",
             accessibilityDescription: "Open Settings",
             helpText: "Open Settings",
-            action: { settingsPanel.isPresented = true }
+            action: { settingsPanel.isPresented = true },
+            isInteractive: !settingsPanel.isPresented
         )
         .opacity(settingsPanel.isPresented ? 0 : 1)
         .allowsHitTesting(!settingsPanel.isPresented)
