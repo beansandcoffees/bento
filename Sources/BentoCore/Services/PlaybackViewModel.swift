@@ -9,12 +9,25 @@ import SwiftUI
 /// - A new explicit playback request (`startPlayback`) replaces the queue
 ///   snapshot and invalidates all pending operations of the previous request
 ///   (session token + extended task cancellation).
-/// - Navigation never wraps; at the end of the queue playback stops (D3).
+/// - Navigation never wraps while Repeat is off; at the end of the queue
+///   playback stops (D3).
+/// - Shuffle (feat/shuffle-repeat) installs a play order OVER the snapshot
+///   without reordering it: the current track keeps playing and becomes the
+///   first entry of the shuffled order. Last/Next navigate that order;
+///   turning Shuffle off re-anchors the current track at its position in
+///   the original queue order. The mode survives playback-context switches
+///   within the session and starts off after an app restart.
+/// - Repeat cycles Off → All → One → Off. All wraps after the final track
+///   (natural completion AND explicit Next); with Shuffle enabled a wrap
+///   generates a fresh shuffled round. One restarts the current track on
+///   natural completion only — an explicit Next follows the normal rules.
 /// - "Previous" restarts the current track when more than 3 seconds elapsed,
-///   otherwise navigates back; at the queue start the first track restarts (D2).
+///   otherwise navigates back; at the start of the round the first track
+///   restarts (D2).
 /// - Missing, unreadable or unplayable files trigger automatic forward
 ///   skipping; a failure counter stops the whole session once every track in
-///   the queue has failed, ruling out infinite skip loops.
+///   the queue has failed, ruling out infinite skip loops (Repeat All's
+///   wrapping cannot defeat the counter).
 /// - Removing a source stops playback only when it contained the currently
 ///   playing track; otherwise the queue just loses the affected tracks (D1).
 /// - The original audio files are never written — the engine reads only.
@@ -28,6 +41,14 @@ public final class PlaybackViewModel: ObservableObject {
     @Published public private(set) var elapsed: Double = 0
     @Published public private(set) var duration: Double?
     @Published public private(set) var volume: Double = 1.0
+
+    /// Shuffle play order active over the queue snapshot (feat/shuffle-
+    /// repeat). Session mode: survives playback-context switches, starts
+    /// off after an app restart. May be set BEFORE playback starts — a
+    /// later `startPlayback` anchors the shuffled order at the start index.
+    @Published public private(set) var shuffleEnabled = false
+    /// Repeat mode (Off → All → One → Off); session mode like shuffle.
+    @Published public private(set) var repeatMode: RepeatMode = .off
 
     /// The temporary queue snapshot; changes only on explicit playback
     /// requests and source removals, so it is deliberately not published.
@@ -63,12 +84,50 @@ public final class PlaybackViewModel: ObservableObject {
 
     /// Starts playback with a snapshot of the discovered tracks, beginning at
     /// `startIndex`. A new request always wins: pending operations of an
-    /// older request are invalidated.
+    /// older request are invalidated. Both session modes (Shuffle/Repeat)
+    /// are KEPT across playback contexts: a snapshot for a freshly started
+    /// context receives a shuffled play order anchored at `startIndex`
+    /// when Shuffle is enabled.
     public func startPlayback(tracks: [Track], startIndex: Int) {
         guard !tracks.isEmpty else { return }
         queue = PlaybackQueue(tracks: tracks, startingIndex: startIndex)
+        if shuffleEnabled {
+            queue.setPlayOrder(Self.shuffledPlayOrder(count: tracks.count, anchor: startIndex))
+        }
         consecutiveUnplayableCount = 0
         playCurrentTrack()
+    }
+
+    // MARK: - Shuffle / Repeat (feat/shuffle-repeat)
+
+    /// Toggles the shuffle play order over the ACTIVE queue snapshot. On:
+    /// the current track keeps playing and becomes the first entry of a new
+    /// shuffled order. Off: the order is dropped and the current track is
+    /// re-anchored at its position in the original queue order. The visible
+    /// table order is never touched (the snapshot is never reordered).
+    public func toggleShuffle() {
+        shuffleEnabled.toggle()
+        if shuffleEnabled {
+            queue.setPlayOrder(Self.shuffledPlayOrder(count: queue.count, anchor: queue.currentIndex))
+        } else {
+            queue.clearPlayOrder()
+        }
+    }
+
+    /// Cycles Repeat Off → All → One → Off.
+    public func cycleRepeat() {
+        repeatMode = repeatMode.next
+    }
+
+    /// Builds a shuffled play order (system randomness; unit tests use the
+    /// deterministic `PlaybackQueue.shuffledOrder` seam directly).
+    private static func shuffledPlayOrder(count: Int, anchor: Int?) -> [Int] {
+        guard let anchor, count > 0 else { return [] }
+        return PlaybackQueue.shuffledOrder(
+            count: count,
+            anchorIndex: anchor,
+            randomNumber: { bound in Int.random(in: 0 ..< bound) }
+        )
     }
 
     /// Play when stopped/paused, pause when playing. After an explicit stop,
@@ -99,15 +158,25 @@ public final class PlaybackViewModel: ObservableObject {
         state = .stopped
     }
 
-    /// Next track; at the end of the queue this stops playback (D3).
+    /// Next track following the active play order (shuffled order when
+    /// installed). At the end of the round: Repeat All wraps (explicit
+    /// Next included; with Shuffle a fresh shuffled round is generated),
+    /// otherwise playback stops (D3). Repeat One does NOT repeat here —
+    /// an explicit Next advances normally and stops when no next track
+    /// exists.
     public func skipToNext() {
         guard queue.currentIndex != nil, currentTrack != nil else { return }
-        guard queue.advanceToNext() != nil else {
+        switch queue.advanceToNext(repeat: repeatMode) {
+        case .wrapped:
+            startFreshRoundIfNeeded()
+            consecutiveUnplayableCount = 0
+            playCurrentTrack()
+        case .index:
+            consecutiveUnplayableCount = 0
+            playCurrentTrack()
+        case .exhausted:
             stop()
-            return
         }
-        consecutiveUnplayableCount = 0
-        playCurrentTrack()
     }
 
     /// Previous track (D2): restart the current track when more than 3
@@ -236,7 +305,8 @@ public final class PlaybackViewModel: ObservableObject {
     }
 
     /// One track failed to load or to play. Advances automatically; stops the
-    /// session when every track of the queue has failed (anti-loop).
+    /// session when every track of the queue has failed (anti-loop — Repeat
+    /// All's wrapping cannot defeat the counter, it counts every attempt).
     private func handleTrackFailure(message: String, session: UUID) {
         guard session == sessionID else { return }
         state = .failed(message: message)
@@ -247,9 +317,13 @@ public final class PlaybackViewModel: ObservableObject {
             invalidatePendingOperations()
             return
         }
-        if queue.advanceToNext() != nil {
+        switch queue.advanceToNext(repeat: repeatMode) {
+        case .wrapped:
+            startFreshRoundIfNeeded()
             playCurrentTrack()
-        } else {
+        case .index:
+            playCurrentTrack()
+        case .exhausted:
             // Last track failed: stop and leave the error visible.
             engine.stop()
             invalidatePendingOperations()
@@ -269,13 +343,23 @@ public final class PlaybackViewModel: ObservableObject {
         }
     }
 
-    /// The current track reached its natural end: advance (auto-skip is not
-    /// involved — the track *played*), or stop at the end of the queue (D3).
+    /// The current track reached its natural end: with Repeat One the same
+    /// track restarts (no navigation); otherwise advance through the play
+    /// order — Repeat All wraps after the last track (with Shuffle as a
+    /// FRESH shuffled round), Repeat Off stops at the end of the queue (D3).
     private func handleNaturalEnd() {
         guard currentTrack != nil, state != .stopped else { return }
-        if queue.advanceToNext() != nil {
+        if repeatMode == .one {
+            restartCurrentTrack(intent: .afterNaturalCompletion)
+            return
+        }
+        switch queue.advanceToNext(repeat: repeatMode) {
+        case .wrapped:
+            startFreshRoundIfNeeded()
             playCurrentTrack()
-        } else {
+        case .index:
+            playCurrentTrack()
+        case .exhausted:
             engine.stop()
             invalidatePendingOperations()
             if let duration { elapsed = duration }
@@ -283,9 +367,39 @@ public final class PlaybackViewModel: ObservableObject {
         }
     }
 
-    /// Restarts the current track without re-preparing the asset (D2).
-    /// From `.stopped` (nothing loaded anymore) it re-plays the track instead.
-    private func restartCurrentTrack() {
+    /// Repeat All + Shuffle: wrapping into a new round generates a FRESH
+    /// shuffled order anchored at the wrapped track (the first entry of
+    /// the new round). Without Shuffle the natural order needs no
+    /// regeneration.
+    private func startFreshRoundIfNeeded() {
+        guard shuffleEnabled else { return }
+        queue.setPlayOrder(Self.shuffledPlayOrder(count: queue.count, anchor: queue.currentIndex))
+    }
+
+    /// Restart intent for `restartCurrentTrack`.
+    private enum RestartIntent {
+        /// The user navigated back (D2 "Last"): the engine is still
+        /// producing audio (or is paused by the user) — only the paused
+        /// case resumes, exactly as before.
+        case userNavigation
+        /// The track ended NATURALLY (Repeat One): the REAL AVPlayer has
+        /// already stopped itself at the item's end (rate 0, item stays
+        /// installed). A seek repositions the playhead but never resumes
+        /// audio, so an explicit play() is REQUIRED for the track to start
+        /// audibly again — otherwise the bar shows "Pause" at 0:00 with no
+        /// sound (the reported Repeat One bug).
+        case afterNaturalCompletion
+    }
+
+    /// Restarts the current track without re-preparing the asset. The
+    /// prepared item stays installed; AVPlayer reliably replays it after a
+    /// seek back to zero. From `.stopped` (nothing loaded any more) it
+    /// re-plays the track instead.
+    ///
+    /// Ordering with AVPlayer: seek FIRST, then play — play() during/after
+    /// a pending zero-tolerance seek resumes decoding from the seek target,
+    /// the documented looping pattern (seek to .zero, then play).
+    private func restartCurrentTrack(intent: RestartIntent = .userNavigation) {
         if state == .stopped {
             playCurrentTrack()
             return
@@ -295,6 +409,12 @@ public final class PlaybackViewModel: ObservableObject {
         if state == .paused {
             engine.play()
             state = .playing
+        } else if intent == .afterNaturalCompletion {
+            // state == .playing: the VM state still says "playing", but the
+            // real engine silently stopped at the item's end. Resume it
+            // explicitly (a no-op for a still-running engine, so the D2
+            // userNavigation path is unaffected).
+            engine.play()
         }
     }
 

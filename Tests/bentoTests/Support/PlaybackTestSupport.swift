@@ -31,8 +31,16 @@ final class MockPlaybackEngine: AudioPlaybackEngine {
 
     private var handler: (@MainActor (PlaybackEngineEvent) -> Void)?
 
-    /// Test helper: simulates the engine delivering an event.
+    /// Test helper: simulates the engine delivering an event. `.finished`
+    /// mirrors the REAL AVPlayer behavior: playing to the item's natural
+    /// end stops the player itself (rate → 0, `isPlaying == false`) while
+    /// the item stays installed. Without this, mock-driven tests cannot
+    /// observe a "seek to 0:00 without resumed playback" (the Repeat One
+    /// bug class); the real engine resumes only on an explicit `play()`.
     func emit(_ event: PlaybackEngineEvent) {
+        if case .finished = event {
+            isPlaying = false
+        }
         handler?(event)
     }
 

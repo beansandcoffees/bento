@@ -9,7 +9,8 @@ import SwiftUI
 // launch — no saved window geometry — the documented initial size
 // (1149 × 865 pt) is set through `Window.defaultSize`. On displays smaller
 // than that, this helper clamps the frame into the available screen area so
-// the initial window always fits, while keeping the 860 × 480 minimum
+// the initial window always fits, while keeping the 960 × 480 minimum
+// (860 × 480 before feat/shuffle-repeat raised the width minimum)
 // (enforced by the scene + content).
 struct M7WindowFit: NSViewRepresentable {
 

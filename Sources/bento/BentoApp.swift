@@ -38,7 +38,8 @@ struct BentoApp: App {
         // with the persisted library state.
         //
         // `.contentMinSize` makes the scene enforce the content's minimum
-        // frame (860 × 480, set inside `ContentView`) at the window level.
+        // frame (960 × 480 as of feat/shuffle-repeat, set inside
+        // `ContentView`) at the window level.
         //
         // M7 iteration 2:
         // - `.hiddenTitleBar` hides the visible "bentō" title and lets the

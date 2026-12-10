@@ -112,7 +112,10 @@ struct ContentView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .background(M7Color.windowBackground)
-        .frame(minWidth: 860, minHeight: 480)
+        // feat/shuffle-repeat: raised from 860 pt so the five labeled
+        // transport buttons fit while both slider tracks keep ≈86 pt each
+        // at the minimum (see `PlayerBarView.minimumContentWidth`).
+        .frame(minWidth: 960, minHeight: 480)
         .background(M7WindowFit())
         .onAppear {
             // M6.3 seeded start (restart): ALL MY MUSIC is the default

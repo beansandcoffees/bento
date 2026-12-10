@@ -9,9 +9,11 @@ import BentoCore
 /// Layout (M7 iteration 2, extended by the playbar layout passes):
 ///   Headings row (outside card): "Current Song" … "Music Controls"
 ///   Card: [Artwork] [Title / Artist] [Elapsed | Seek | Duration]
-///         [Last] [Pause/Play] [Next]  [Volume icon | slider]
-/// with the button labels (Last / Pause or Play / Next) below the 44x44
-/// transport buttons.
+///         [Last] [Pause/Play] [Next] [Shuffle] [Repeat]  [Volume icon | slider]
+/// with the button labels (Last / Pause or Play / Next / Shuffle / Repeat)
+/// below the 44x44 transport buttons. Shuffle and Repeat (feat/shuffle-
+/// repeat) toggle the session modes on the shared playback queue: the
+/// active control's icon AND label switch to the Burnt Vermilion accent.
 ///
 /// Width allocation (second playbar layout pass, measurement fixed after
 /// review): ALL horizontal sizes are computed by a deterministic allocator
@@ -28,10 +30,14 @@ import BentoCore
 ///     gap (16 pt compact / 28 pt wide, interpolated) before Music Controls,
 ///   - the volume track grows toward 150 pt and never shrinks as the window
 ///     widens,
-///   - at the 860 pt window minimum both slider tracks share the remaining
-///     pool EQUALLY (≈80 pt each); metadata truncates first,
+///   - at the 960 pt window minimum (feat/shuffle-repeat raised it from
+///     860 pt so the five transport buttons + both sliders fit) both
+///     slider tracks share the remaining pool EQUALLY (76.5 pt each);
+///     metadata truncates first,
+///   - even with hour-long timestamps (h:mm:ss reserves its extra width
+///     up front) both sliders keep 61.5 pt at the minimum,
 ///   - artwork (52 → 68 pt) and the deliberate gap transition smoothly over
-///     the content-width range 700…820 pt (window ≈ 990…1110 pt),
+///     the content-width range 700…820 pt (window ≈ 1090…1210 pt),
 ///   - each time label reserves a width that covers every supported time
 ///     format (5 mono characters for m:ss / mm:ss and the empty "—"; longer
 ///     h:mm:ss values reserve their extra width up front), so switching
@@ -74,7 +80,7 @@ struct PlayerBarView: View {
 
     /// Width OFFERED by the parent to the whole playbar row, measured at
     /// the OUTER container (see `OfferedWidthKey`). `nil` until the first
-    /// layout pass; the fallback is the offered width of the 860 pt window
+    /// layout pass; the fallback is the offered width of the 960 pt window
     /// minimum, so the pre-measurement frame can never overflow.
     @State private var measuredOfferedWidth: CGFloat?
 
@@ -82,10 +88,34 @@ struct PlayerBarView: View {
     /// raised to 96 pt in the first playbar layout pass (+12 pt starting
     /// value; the width resizes with the window). Must not change with
     /// track text lengths.
+    /// Minimum window height is unchanged; the width minimum was raised in
+    /// feat/shuffle-repeat so five labeled transport buttons and BOTH
+    /// sliders stay usable (see `minimumContentWidth`).
     private static let barHeight: CGFloat = 96
     /// M7 iteration 3: enlarged transport button faces 36x36 pt; first
     /// playbar layout pass: 44x44 pt (+8 pt).
     private static let controlButtonSide: CGFloat = 44
+    /// Label-frame width for "Shuffle": the bundled IBM Plex Mono Regular
+    /// at 12 pt renders it 50.4 pt wide (7 × 7.2 pt monospace advance), so
+    /// the 44 pt button-face frame truncates it ("Shuff…"). The label gets
+    /// its own wider frame and stays CENTERED under the 44 pt button face
+    /// (the VStack centers the narrower button inside the group). Every
+    /// other label (Last/Play/Pause/Next ≤ 36 pt, "Repeat" 43.2 pt) fits
+    /// the 44 pt frame.
+    private static let shuffleLabelWidth: CGFloat = 52
+    /// Horizontal breathing room between transport button groups; the
+    /// separator's VISIBLE clearances to the Next and Shuffle button
+    /// faces are exactly this wide (see `transportModeGapWidth`).
+    private static let transportButtonSpacing: CGFloat = 14
+    /// Total width of the Next↔Shuffle separator element. The 1 pt line
+    /// sits 14 pt (standard button spacing) from the NEXT button face.
+    /// On the right, the wider 52 pt "Shuffle" label frame adds a 4 pt
+    /// inset before the VISIBLE 44 pt face — that slack INCREASES the
+    /// clearance, so the element's trailing slack must be 14 − 4 = 10 pt:
+    /// 14 + 1 + 10 = 25 pt. Both visible clearances (Next face → line,
+    /// line → Shuffle face) then match the standard 14 pt button spacing.
+    private static let transportModeGapWidth =
+        2 * transportButtonSpacing + 1 - (shuffleLabelWidth - controlButtonSide) / 2
 
     // MARK: Width-allocation constants (second playbar layout pass)
 
@@ -131,9 +161,11 @@ struct PlayerBarView: View {
     private static let timeFloorChars = 5
     /// Small safety pad on top of the character arithmetic.
     private static let timePadding: CGFloat = 2
-    /// Content width of the 860 pt window minimum (860 − 262 outer column
-    /// insets − 28 card padding); also the measurement fallback.
-    private static let minimumContentWidth: CGFloat = 570
+    /// Content width of the 960 pt window minimum (960 − 262 outer column
+    /// insets − 28 card padding; raised from 860/570 in feat/shuffle-
+    /// repeat so the five labeled transport buttons fit while both slider
+    /// tracks keep ≈86 pt each); also the measurement fallback.
+    private static let minimumContentWidth: CGFloat = 698
 
     init(viewModel: PlaybackViewModel) {
         self.viewModel = viewModel
@@ -145,8 +177,9 @@ struct PlayerBarView: View {
         // "Music Controls") sit ABOVE and OUTSIDE the player card, each
         // leading-aligned with its controls group (shared computed cluster
         // width). The card contains the controls only. Buttons carry their
-        // labels BELOW (Last / Pause or Play / Next); Play/Pause follows the
-        // live playback state. Shuffle/Repeat remain intentionally absent.
+        // labels BELOW (Last / Pause or Play / Next / Shuffle / Repeat);
+        // Play/Pause follows the live playback state, Shuffle/Repeat follow
+        // the session modes (accent-colored icon + label when active).
         let a = allocation
         return VStack(alignment: .leading, spacing: 8) {
             areaHeadings(a)
@@ -219,8 +252,10 @@ struct PlayerBarView: View {
     /// Budget (all values in pt, content width `I`):
     ///   reserve = artwork + 12 (↔metadata) + 12 (↔seek)
     ///           + elapsed + 6 + duration + 6        (time cluster)
-    ///           + gap + 198                          (controls, non-track)
-    ///     with 198 = transport (3 × 44 + 2 × 14) + cluster spacing 16
+    ///           + gap + 333                          (controls, non-track)
+    ///     with 333 = transport (4 × 44 + 52 + 3 × 14 + 25, the 25 pt
+    ///                Next↔Shuffle separator element incl. its 1 pt line
+    ///                and the Shuffle face inset) + cluster spacing 16
     ///                + speaker icon 16 + icon↔slider 6
     ///   metadata = clamp(I − reserve − 300, 32, 260)
     ///   pool     = I − reserve − metadata
@@ -236,8 +271,9 @@ struct PlayerBarView: View {
         let artworkSide = (artworkCompact + (artworkWide - artworkCompact) * t).rounded()
         let controlsGap = (gapCompact + (gapWide - gapCompact) * t).rounded()
 
-        let transportWidth = 3 * controlButtonSide + 2 * 14          // 160
-        let controlsNonTrack = transportWidth + 16 + 16 + 6          // 198
+        let transportWidth = 4 * controlButtonSide + shuffleLabelWidth
+            + 3 * transportButtonSpacing + transportModeGapWidth      // 295
+        let controlsNonTrack = transportWidth + 16 + 16 + 6          // 333
         let timeClusterWidth = elapsedWidth + 6 + durationWidth + 6
         let reserve = artworkSide + 12 + 12 + timeClusterWidth
             + controlsGap + controlsNonTrack
@@ -483,59 +519,162 @@ struct PlayerBarView: View {
         }
     }
 
-    /// Second pass: wider horizontal breathing room between the three
-    /// transport buttons (10 → 14 pt). The group's width (3 × 44 + 2 × 14
-    /// = 160 pt) is part of the allocation's fixed reserve and matches its
-    /// children exactly (each label is pinned to the 44 pt button face).
+    /// Second pass: wider horizontal breathing room between the transport
+    /// buttons (10 → 14 pt). feat/shuffle-repeat: five groups — Last /
+    /// Pause/Play / Next, then the 1 pt separator with a 14 pt visible
+    /// clearance to BOTH faces (Next and Shuffle; the separator element is
+    /// 25 pt wide — the Shuffle label frame's 4 pt face inset adds to the
+    /// right-hand clearance, so the element's trailing slack is 10 pt),
+    /// then Shuffle / Repeat. The group widths (4 × 44 + 52 + 25 with
+    /// 3 × 14 gaps = 295 pt) are part of the allocation's fixed reserve
+    /// and match the children exactly. The two sub-rows + zero outer
+    /// spacing keep the regular inter-button gaps at exactly 14 pt; the
+    /// separator replaces the Next↔Shuffle gap.
     private var transportControls: some View {
-        HStack(alignment: .center, spacing: 14) {
-            labeledControlButton(
-                icon: "backward.fill",
-                label: "Last",
-                iconSize: 14
-            ) {
-                viewModel.skipToPrevious()
-            }
-            .disabled(!canNavigate)
-            .keyboardShortcut(.leftArrow, modifiers: .command)
-            .accessibilityLabel("Previous track")
+        HStack(alignment: .center, spacing: 0) {
+            HStack(alignment: .center, spacing: Self.transportButtonSpacing) {
+                labeledControlButton(
+                    icon: "backward.fill",
+                    label: "Last",
+                    iconSize: 14
+                ) {
+                    viewModel.skipToPrevious()
+                }
+                .disabled(!canNavigate)
+                .keyboardShortcut(.leftArrow, modifiers: .command)
+                .accessibilityLabel("Previous track")
 
-            labeledControlButton(
-                icon: playIcon,
-                label: playLabel,
-                iconSize: 18
-            ) {
-                viewModel.togglePlayPause()
-            }
-            .disabled(!canTogglePlay)
-            .keyboardShortcut(" ", modifiers: [])
-            .accessibilityLabel(playAccessibilityLabel)
+                labeledControlButton(
+                    icon: playIcon,
+                    label: playLabel,
+                    iconSize: 18
+                ) {
+                    viewModel.togglePlayPause()
+                }
+                .disabled(!canTogglePlay)
+                .keyboardShortcut(" ", modifiers: [])
+                .accessibilityLabel(playAccessibilityLabel)
 
-            labeledControlButton(
-                icon: "forward.fill",
-                label: "Next",
-                iconSize: 14
-            ) {
-                viewModel.skipToNext()
+                labeledControlButton(
+                    icon: "forward.fill",
+                    label: "Next",
+                    iconSize: 14
+                ) {
+                    viewModel.skipToNext()
+                }
+                .disabled(!canNavigate)
+                .keyboardShortcut(.rightArrow, modifiers: .command)
+                .accessibilityLabel("Next track")
             }
-            .disabled(!canNavigate)
-            .keyboardShortcut(.rightArrow, modifiers: .command)
-            .accessibilityLabel("Next track")
+
+            transportModeSeparator
+
+            HStack(alignment: .center, spacing: Self.transportButtonSpacing) {
+                // feat/shuffle-repeat: session mode toggles AFTER Next. They
+                // stay enabled regardless of the playback state (both modes
+                // may be set before playback starts); the active state is
+                // carried by the accent-colored icon + label AND the
+                // VoiceOver value, never by color alone (the repeat icon
+                // also switches repeat → repeat.1 for Repeat One).
+                labeledControlButton(
+                    icon: "shuffle",
+                    label: "Shuffle",
+                    iconSize: 14,
+                    isActive: viewModel.shuffleEnabled,
+                    labelWidth: Self.shuffleLabelWidth
+                ) {
+                    viewModel.toggleShuffle()
+                }
+                .help("Shuffle")
+                .accessibilityLabel("Shuffle")
+                .accessibilityValue(viewModel.shuffleEnabled ? "On" : "Off")
+
+                labeledControlButton(
+                    icon: repeatIcon,
+                    label: "Repeat",
+                    iconSize: 14,
+                    isActive: viewModel.repeatMode != .off
+                ) {
+                    viewModel.cycleRepeat()
+                }
+                .help(repeatTooltip)
+                .accessibilityLabel("Repeat")
+                .accessibilityValue(repeatAccessibilityValue)
+            }
         }
+    }
+
+    /// 1 pt vertical separator between the transport buttons (Next) and the
+    /// mode toggles (Shuffle). Color: the SAME appearance-aware token as
+    /// the track list row separators (`M7Color.rowSeparator` — 10 % of the
+    /// Font & symbols base, Light Warm Graphite / Dark Mate Ivory), so the
+    /// line follows a theme switch immediately. Geometry: the element is
+    /// `transportModeGapWidth` (25 pt) wide and shaped like the labeled
+    /// button groups (44 pt face band + 6 pt gap + one-line label row, the
+    /// invisible space placeholder keeps the SAME typography height), so
+    /// under the shared `.center` alignment the 44 pt line matches the
+    /// button faces' height and vertical position and ends above the
+    /// labels. The line is offset 14 pt from the element's leading edge:
+    /// 14 pt visible clearance to Next; the element's trailing slack of
+    /// 10 pt plus the 4 pt Shuffle face inset gives 14 pt to the Shuffle
+    /// face. Pure decoration: no
+    /// hit testing, no accessibility focus, no tooltip.
+    private var transportModeSeparator: some View {
+        VStack(spacing: 6) {
+            Color.clear
+                .frame(
+                    width: Self.transportModeGapWidth,
+                    height: Self.controlButtonSide
+                )
+                .overlay(alignment: .leading) {
+                    Rectangle()
+                        .fill(M7Color.rowSeparator)
+                        .frame(width: 1)
+                        .padding(.leading, Self.transportButtonSpacing)
+                }
+            Text(verbatim: " ")
+                .font(M7Type.playbarButtonLabel)
+                .lineLimit(1)
+                .frame(width: Self.transportModeGapWidth, alignment: .center)
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+
+    /// Repeat Off and All share the `repeat` symbol; Repeat One uses
+    /// `repeat.1` so all three modes stay distinguishable at a glance.
+    private var repeatIcon: String {
+        viewModel.repeatMode == .one ? "repeat.1" : "repeat"
+    }
+
+    private var repeatAccessibilityValue: String {
+        switch viewModel.repeatMode {
+        case .off: return "Off"
+        case .all: return "All"
+        case .one: return "One"
+        }
+    }
+
+    private var repeatTooltip: String {
+        "Repeat: \(repeatAccessibilityValue)"
     }
 
     /// One documented playbar control: a 44×44 filled icon button with its
     /// label rendered BELOW, button + label forming one vertically centered
     /// group. The icon follows native SF Symbols; Play/Pause follows the
-    /// live state via `playIcon`. Second pass: the labels sit slightly
-    /// lower (button↔label gap 3 → 6 pt) and are pinned to the button face
-    /// width on ONE line — every documented label (Last / Play / Pause /
-    /// Next, ≤ 5 mono characters = 36 pt) fits, so all three groups share
-    /// one height and the buttons stay vertically aligned.
+    /// live state via `playIcon`; Shuffle/Repeat (feat/shuffle-repeat)
+    /// switch icon AND label to the Burnt Vermilion accent while active.
+    /// The label frame is pinned on ONE line; its width defaults to the
+    /// 44 pt button face ("Shuffle" needs `shuffleLabelWidth` — the mono
+    /// label would truncate at 44) and a wider frame stays CENTERED under
+    /// the button face, so all groups share one height and the buttons
+    /// stay vertically aligned.
     private func labeledControlButton(
         icon: String,
         label: String,
         iconSize: CGFloat,
+        isActive: Bool = false,
+        labelWidth: CGFloat = Self.controlButtonSide,
         action: @escaping () -> Void
     ) -> some View {
         VStack(spacing: 6) {
@@ -550,15 +689,19 @@ struct PlayerBarView: View {
                         RoundedRectangle(cornerRadius: 6)
                             .fill(M7Color.controlButtonFill)
                     )
-                    .foregroundStyle(M7Color.controlButtonSymbol)
+                    .foregroundStyle(
+                        isActive ? M7Color.accent : M7Color.controlButtonSymbol
+                    )
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             Text(label)
                 .font(M7Type.playbarButtonLabel)
-                .foregroundStyle(M7Color.textPrimary)
+                .foregroundStyle(
+                    isActive ? M7Color.accent : M7Color.textPrimary
+                )
                 .lineLimit(1)
-                .frame(width: Self.controlButtonSide, alignment: .center)
+                .frame(width: labelWidth, alignment: .center)
         }
     }
 

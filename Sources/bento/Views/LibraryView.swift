@@ -107,7 +107,7 @@ struct LibraryView: View {
                 // else the compact 12 pt fallback; both variants report
                 // their ideal width (fixedSize), so the truncating title
                 // always gives way FIRST and all four values stay on ONE
-                // readable line even at the 860 pt window minimum beside
+                // readable line even at the 960 pt window minimum beside
                 // very long names (the title tooltip preserves the full
                 // name).
                 Spacer(minLength: 12)
@@ -786,13 +786,13 @@ struct TrackListView<Row: TrackDisplayRow>: View {
             // M7 final: explicit column minimums — the flexible columns
             // truncate (lineLimit(1)) and compress to these floors first, so
             // the table's minimum width stays far below the window minimum
-            // (860 pt) and the cells can never push the window content into
-            // overflow (evidence: artist text colliding into the album
-            // column at narrow widths).
+            // (960 pt as of feat/shuffle-repeat) and the cells can never
+            // push the window content into overflow (evidence: artist text
+            // colliding into the album column at narrow widths).
             // M8 pass: the two fixed lead columns (# + cover, 34 + 38 pt)
             // add 72 pt of fixed width; Artist/Album give up their surplus
             // first (ideal 150 → 140) so Title and Duration keep their
-            // priority at the 860 pt window minimum.
+            // priority at the window minimum.
             .width(min: 70, ideal: 220)
             TableColumn("Artist") { row in
                 surfacedCell(row) {
