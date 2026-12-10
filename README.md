@@ -1,267 +1,196 @@
 # bentō
 
-bentō is a native, local-first music player for macOS (Swift + SwiftUI, macOS 14+).
-Original files always stay where they are — bentō never modifies, moves, renames,
-or deletes source music.
+**bentō** is a native, local-first music player for macOS by **mū:mechanics**.
+It organizes the music that is already on your Mac — and never touches it:
+original files always stay where they are. bentō never modifies, moves,
+renames, or deletes source music. Built with native Swift + SwiftUI. No
+third-party code dependencies. Ships as a Universal binary for Intel and
+Apple Silicon Macs. Free download.
 
-## Milestones
+## Features
 
-- **M1** – App foundation (SwiftPM executable, Universal Binary, signed bundle).
-- **M2** – Music sources & discovery: folder picker selection, recursive audio
-  discovery (mp3, m4a, aac, wav, aif/aiff, flac, caf), asynchronous metadata
-  (title/artist/album/duration) via AVFoundation, background scanning with
-  progress/cancellation, and a minimal browsing UI.
-  Sources and tracks are **session-only** in M2 (no persistence yet).
-- **M3** – Audio playback: double-click-to-play with a session queue snapshot,
-  play/pause, previous (restart above 3 s elapsed) / next, seekable progress
-  slider, playback-only volume, automatic track advance, graceful skipping of
-  missing/unplayable files with anti-loop protection, and a compact player
-  bar (replacing the former footer; track count and actions stayed).
-  Playback stops at the end of the queue; removing a source that plays
-  stops audio (D1); rescans never interrupt playback.
-- **M4** – Two-column layout: the main window's left column holds the music
-  sources (top) and a dedicated Now Playing section (bottom) that integrates
-  ALL playback controls — the former bottom player bar was retired. The right
-  column (≈70 %, min 240/max 380 pt left) keeps the native track table as
-  primary content with a subtle playing/paused/loading indicator in the
-  first column. Embedded album artwork loads on demand for the current track
-  only (AVFoundation + ImageIO thumbnails off the main thread, bounded
-  in-memory cache, generic placeholder when absent); scans stay artwork-free.
-- **M5 Phase 1** – Persistence & stable identity: sources survive restarts
-  (`Application Support/bento/library.json`, atomic writes + last-known-good
-  backup, schema versioning; corrupted data is never silently overwritten —
-  the store falls back to its backup or enters a read-only-safe mode that
-  leaves the on-disk data untouched). Sources are restored with their
-  original persistent IDs at launch and rescanned automatically; temporarily
-  unavailable sources (offline NAS/drive) stay registered and can be
-  rescanned later. Explicitly `Remove Source` (behind a native confirmation
-  dialog since M6.4) unregisters the source, retires its record (identity +
-  root URL kept for deterministic ID reuse on re-add) and removes the
-  source's songs from All My Music and all playlists — in ONE atomic store
-  mutation. Tracks carry a persistent `stableRef`
-  (`TrackRef = sourceID + relativePath`) next to the per-scan runtime `id`;
-  it is byte-stable across rescans and restarts. My Music and Playlists
-  fields exist in the document schema but remain empty until later M5
-  phases.
-- **M6.1** – Authoritative library (schema v2): "All My Music" becomes the
-  authoritative curated collection (`myMusic` in `library.json`); a
-  `TrackRef` may live in many playlists, but playlist membership is always a
-  subset of My Music membership. Old v1 documents migrate once at launch
-  (`LibraryMigration`), guarded by an immutable pre-migration snapshot file
-  (`library.json.pre-migration-v1`); failed migrations leave the on-disk
-  data untouched and surface explicitly. Adding a track to a playlist
-  atomically imports it into My Music (one store mutation).
-- **M6.2** – Intelligent library actions: context menus follow the
-  platform-delivered target set (single vs. multi-selection); "Remove from
-  My Music" always runs behind a confirmation dialog and then cascades —
-  in ONE atomic mutation — to every containing playlist; multi-selections
-  offer only the counted batch import ("Add N New Songs to My Music"); the
-  "Add to Playlist" submenu lists only playlists not already holding the
-  target.
-- **M6.3** – Navigation polish: the Music Sources sidebar section is
-  collapsible (collapsed on fresh launch, session-scoped); every launch
-  starts on All My Music; collapsing sources never touches registration,
-  scans, navigation or playback.
-- **M6.4** – Stabilization & confirmed product corrections: repository-wide
-  stability audit with a fixed source-scoped cancellation count; explicit
-  "Remove Source" always runs behind a native confirmation dialog and then
-  unregisters the source and removes its songs from All My Music and ALL
-  playlists in ONE atomic store mutation; re-adding the same folder restores
-  the source identity but never auto-repopulates removed memberships;
-  temporarily offline sources stay fully registered with all memberships
-  intact; with zero sources the normal window layout remains usable (sidebar
-  with All My Music and playlists, small empty-state message in the content
-  area). No new product functionality beyond the approved corrections.
+### Library
+- Add any folder as a **music source** — bentō discovers audio files
+  recursively (mp3, m4a, aac, wav, aif/aiff, flac, caf) in the background,
+  with progress and cancellation
+- Metadata (title, artist, album, duration) is read asynchronously via
+  AVFoundation; embedded album artwork loads on demand for the current track
+- Music sources persist across launches and are rescanned automatically at
+  startup; temporarily unavailable sources (an offline NAS or external
+  drive) stay registered and can be rescanned later
+- Strictly read-only over your files: both scanning and playback have been
+  verified by automated tests to never write to, or modify, a source file
+- Library data lives locally in `Application Support/bento/library.json`,
+  written atomically with an automatic last-known-good backup; corrupted
+  data is never silently overwritten
 
-## Build & Launch
+### All My Music & playlists
+- **All My Music** is the authoritative curated collection; a track may live
+  in many playlists, and playlist membership is always a subset of My Music
+- Adding a track to a playlist imports it into My Music in one step;
+  removing a track from My Music removes it from every containing playlist
+  (behind a confirmation dialog)
+- Optional emojis for playlists; collapsible sidebar sections
 
-Requires Command Line Tools or full Xcode (no Xcode requirement is encoded in
-the scripts).
+### Playback
+- Double-click any track to play; play/pause, previous/next, a seekable
+  progress slider, playback-only volume, automatic track advance, plus
+  **Shuffle** and **Repeat** in the player bar
+- Missing or unplayable files are skipped gracefully (with anti-loop
+  protection); rescans never interrupt ongoing playback
+- Playback stops at the end of the queue
 
-```bash
-# Build Universal Binary (arm64 + x86_64), bundle, sign and launch
-./Scripts/build.sh
+### Appearance
+- Light, Dark, and System theme options that follow or override the macOS
+  appearance, persisted across launches
+- The interface is set in **IBM Plex Mono** with a custom bentō wordmark
 
-# Build and verify only, without launching
-./Scripts/build.sh --no-launch
+## Requirements
 
-# Launch an already built app
-open build/bento.app
+- A Mac with macOS 14.0 (Sonoma) or later
+- Intel or Apple Silicon — no Rosetta 2 required
+
+## Installation
+
+1. Download the latest bentō ZIP archive from the
+   [latest GitHub release](https://github.com/beansandcoffees/bento/releases/latest).
+2. Unzip the archive and drag **bento.app** into your **Applications**
+   folder.
+3. Launch bentō from Applications. See *First Launch & Gatekeeper* below if
+   macOS asks for confirmation.
+
+## First Launch & Gatekeeper
+
+bentō is ad-hoc signed but **not notarized**. Because of this, macOS may
+block the first launch of the official download with the message that the
+app "cannot be verified". To allow it:
+
+1. If a warning dialog appears, click **Done** (do not move it to Trash).
+2. Open **System Settings → Privacy & Security** and scroll to the
+   **Security** section.
+3. Next to the message about bentō being blocked, click **Open Anyway**,
+   then confirm with **Open**.
+
+This manual approval is required only for the first launch: macOS may ask
+for approval again after an update. After that, bentō starts normally.
+
+## Getting Started
+
+1. In the sidebar, find the **Music Sources** section and click the **＋**
+   button next to its title.
+2. Choose a folder that contains your music in the open panel.
+3. bentō registers the folder and scans it in the background; discovered
+   tracks appear in **All My Music**.
+
+Your files are only read, never written — the folder stays exactly as it
+is, and you can remove the source at any time.
+
+## Building from Source
+
+### Development requirements
+
+- macOS with Command Line Tools or full Xcode (no Xcode requirement is
+  encoded in the build script; the package manifest requires Swift Tools
+  5.9)
+- No third-party code dependencies
+
+### Build the app bundle
+
+```sh
+./Scripts/build.sh               # universal build (arm64 + x86_64), bundle,
+                                 # sign and launch -> build/bento.app
+./Scripts/build.sh --no-launch   # build and verify only, without launching
+open build/bento.app             # launch an already built app
 ```
 
-Verification commands:
+The script compiles the app twice (arm64 and x86_64 release passes), merges
+the two thin binaries with `lipo` into a single Universal executable,
+generates the app icon with the native `sips`/`iconutil` tools, and ad-hoc
+signs the bundle after the merge. No paid Apple Developer account is
+required for local use.
 
-```bash
-lipo -info build/bento.app/Contents/MacOS/bento   # → x86_64 arm64
-plutil -lint build/bento.app/Contents/Info.plist  # → OK
-codesign --verify --strict --verbose=1 build/bento.app
-```
+### Run the tests
 
-Toolchain note (Technical Cleanup): the x86_64 build pass can emit a linker
-warning. The warning is accepted for this cleanup; its cause is deliberately
-left unverified here and no build behavior was changed. Both architectures
-(arm64 and x86_64) remain supported and the deployment target stays
-macOS 14.0.
+The project uses **Swift Testing** (`Testing.framework`), not XCTest,
+because XCTest's runtime is bundled with full Xcode rather than the
+standalone Command Line Tools:
 
-## Tests (Swift Testing)
-
-This project uses **Swift Testing** (`Testing.framework`), not XCTest, because
-XCTest's runtime is bundled with full Xcode rather than the standalone
-Command Line Tools.
-
-**Verified baseline (Technical Cleanup): 216 tests in 26 suites**, run with
-the current, reliable command:
-
-```bash
+```sh
 swift test --disable-xctest --enable-swift-testing
 ```
-
-The former guidance to load the `TestingMacros` plugin library explicitly
-(`-Xswiftc -load-plugin-library … /…/libTestingMacros.dylib`) is obsolete;
-the plain flag command above passes the full suite and is the single
-documented invocation. Consistent with that, no toolchain path is encoded in
-`Package.swift` (portability between machines and toolchain versions).
 
 Note: if a compile with interleaved errors occurs, delete `.build/out` once
 before re-running; `-j 1` is another stable fallback.
 
-Tests verify: file filtering, recursive discovery, empty folders, missing
-metadata, corrupted files, scan cancellation, inaccessible sources, queue
-ordering/navigation, playback state transitions, seeking with clamping,
-end-of-track behavior, automatic skipping of missing/unplayable tracks with
-anti-loop protection, source removal during playback, stale-operation
-invalidation, real AVPlayer fixture playback (wav/aiff/caf/m4a-AAC/m4a-ALAC),
-source-file integrity for both scans and playback (provably read-only),
-on-demand artwork extraction (ID3 APIC fixture, bounded thumbnails, corrupt
-payload tolerance), artwork-store stale-load invalidation plus caching,
-and (M5 Phase 1) `TrackRef` identity validation/serialization, JSON
-persistence roundtrips with atomic writes, backup recovery, unsupported-
-schema and corruption rejection without data overwrites, explicit write-
-failure reporting, source restoration with stable IDs across restarts,
-retirement/re-add identity reuse, duplicate prevention, and the untouched-
-files guarantee over the whole persistence pipeline. On top of that, the
-M6 suites verify: schema v1→v2 migration with immutable pre-migration
-snapshot, unsupported-schema protection and failed-migration reporting,
-authoritative My Music membership with duplicate prevention, atomic
-source-to-playlist import (playlist ⊆ My Music), multiple playlists
-referencing the same TrackRef, the confirmed cascading removal behind its
-dialog state, preservation of offline/missing/retired-source references,
-no re-import of intentionally removed tracks, the M6.3 start destination
-and source-disclosure rules, and the per-source cancellation count.
+## Verifying the Build
 
-## Architecture (M2–M6)
-
-```
-Sources/BentoCore/   testable core (models, access, discovery, metadata, ViewModel)
-                     + Playback/ (state model, pure PlaybackQueue, AVPlayer engine)
-                     + Core/Persistence/ (LibraryDocument schema v2, LibraryMigration,
-                       BentoLibraryStore)
-Sources/bento/       thin executable: AppModel (ONE shared store + model graph,
-                     M5 Phase 6) + SwiftUI views
-Tests/bentoTests/    Swift Testing suites (temporary fixture factory, integrity checks)
+```sh
+lipo -info build/bento.app/Contents/MacOS/bento
+# expected output: x86_64 arm64
 ```
 
-Shared app state (M5 Phase 6): `BentoApp` owns ONE `AppModel` (`@StateObject`)
-— one `BentoLibraryStore` (single writer), one `MusicLibraryViewModel` (one
-scan pipeline per source), one `PlaybackViewModel`/`AVPlayer`, one
-`LibraryNavigationModel`, one `CollectionsViewModel`, one `PlaylistsViewModel`
-— handed to every window, so a second window cannot fork persistence state or
-lost-change-on-save scenarios. The sidebar navigation destination is shared by
-design; per-window track-table selection stays local.
+```sh
+plutil -lint build/bento.app/Contents/Info.plist   # -> OK
+codesign --verify --strict --verbose=1 build/bento.app
+```
 
-Boundaries: `SourceAccessController` (picker + readability) → `SourceScanner`
-(read-only recursive walk, symlink-safe, cycle-guarded) → `TrackMetadataReader`
-(Async AVFoundation, purely readable) → `MusicLibraryViewModel` (@MainActor
-orchestration, concurrency-capped metadata reads) → `PlaybackViewModel`
-(@MainActor playback orchestration, queue snapshot, anti-loop) →
-`AudioPlaybackEngine` (small protocol; `AVPlayerPlaybackEngine` wraps one
-`AVPlayer` with async asset preparation and per-item observers).
+## Architecture & Testing Notes
 
-M5 identity & persistence: `TrackRef` (validated `sourceID` +
-root-relative POSIX path; escaping/malformed paths are rejected at
-construction AND at decoding) → `SourceRecord` / `PlaylistRecord` /
-`LibraryDocument` (schema version 2 since M6.1; v1 documents migrate once
-at launch behind an immutable pre-migration snapshot) →
-`BentoLibraryStore` (@MainActor; atomic `Data.write(.atomic)` writes to
-`library.json` + a `library.json.bak` last-known-good copy; explicit
-LoadResults/SaveResults; read-only safe mode after unrecoverable loads that
-never overwrites damaged data; no debouncing — every user-initiated change
-persists immediately). `MusicLibraryViewModel` takes an optional store:
-nil = exact M4 session behavior (all existing flows/tests unchanged);
-with a store it restores sources at init (original IDs, automatic scan for
-accessible sources, `unavailable` state for offline ones) and persists
-source additions/removals right away. Removal retires the `SourceRecord`
-into `document.retiredSources` and — since M6.4 — removes the source's
-memberships (My Music + playlists) in the SAME atomic mutation, behind a
-native confirmation dialog; re-adding the folder revives the original ID
-but never resurrects intentionally removed memberships.
+- `Sources/BentoCore/` holds the testable core (models, source access,
+  discovery, metadata, view models, the AVPlayer playback engine, and the
+  persistence layer); `Sources/bento/` is the thin executable with the
+  SwiftUI views. One shared `AppModel` is handed to every window, so a
+  second window cannot fork persistence state.
+- Track identity is the `(sourceID, relativePath)` pair, persisted as a
+  stable reference; the library document uses schema version 2, with a
+  one-time v1→v2 migration guarded by an immutable pre-migration snapshot.
+- The test suites cover discovery, metadata, scanning, playback state and
+  queue behavior, artwork extraction, persistence roundtrips, backup
+  recovery, schema migration, My Music/playlist membership rules, and a
+  read-only integrity guarantee over the whole scan and playback pipeline.
+- The Universal binary (x86_64 + arm64) is verified automatically by the
+  build script (`lipo`, signature check); the minimum deployment target is
+  macOS 14.0. This does not imply that every macOS release from 14.0 onward
+  has been individually exercised.
 
-M6 state owners: `CollectionsViewModel` owns My Music membership and
-`PlaylistsViewModel` owns playlists; both read straight through to the ONE
-shared store document (no mirrored state) and run every mutation through
-the single `store.mutate` write path. `PlaylistsViewModel` imports missing
-references into My Music inside its own atomic mutation; the confirmed
-"Remove from My Music" cascade (`CollectionsViewModel.
-removeFromMyMusicEverywhere`) removes membership and every containing
-playlist's entries in ONE mutation. `MyMusicResolver` maps persisted refs
-to display rows (available / fileMissing / sourceOffline / sourceRemoved /
-unknownSource) with deterministic row identity — membership is never
-deleted implicitly.
+## Limitations
 
-Playback presentation: the main window shows `SidebarView` (sources,
-All My Music, playlists), the right-hand native `Table` in `TrackListView`
-(double-click-to-play via the native `contextMenu(forSelectionType:menu:primaryAction:)`
-modifier — the former `TableViewInteractionBridge` AppKit bridge was removed
-after runtime verification showed SwiftUI never dispatches `doubleAction`
-on its internal `NSTableView` — and context menus via the same native
-modifier), and the compact full-width
-`PlayerBarView` as the only player UI. With zero registered sources the
-normal window layout remains (M6.4): the sidebar keeps "All My Music" and
-every playlist reachable, and the content area surfaces the small
-empty-state message of the current destination. Artwork flows
-`TrackArtworkLoader` (AVFoundation + ImageIO, off-main, bounded thumbnails)
-→ `NowPlayingArtworkStore` (@MainActor, session-token invalidation, small
-in-memory cache) → the player bar.
-
-## Current limitations (as of M6.3)
-
-- Development build is **not sandboxed**; folder access comes from the user's
-  explicit choice in the native open panel. Security-scoped bookmarks are a
-  future step (once sandboxing ships) — the `SourceRecord.bookmark`
-  field is reserved and stays `nil`; none of that infrastructure
-  is active in the code.
-- Sources persist across launches; scanned tracks/filenames reappear via
-  rescan at startup. Track *runtimes* (`Track.id`, queue, playing state) are
-  still session-only by design (Restore Listening Context is postponed to a
-  separate future branch). My Music and Playlists are fully persisted since
-  M6.
-- Track identity is the `(sourceID, relativePath)` pair: renaming or moving a
-  file inside its source makes the old reference resolve as "unavailable" —
-  no fuzzy matching, no silent substitution. Finding missing tracks and
-  cleaning up the library are postponed to a later phase.
-- bentō's persistence data lives in `Application Support/bento/` only; a
-  corrupted primary file is recovered from the backup in memory and only
-  rewritten at the next user-initiated change; unrecoverable data is never
-  overwritten (read-only safe mode).
-- Table, sidebar source list and player bar are functional placeholders; the
-  final design is created in Figma.
+- bentō is ad-hoc signed and not notarized, so the first launch — and any
+  updated build — may require manual approval (see *First Launch &
+  Gatekeeper* above)
+- The development build is **not sandboxed**; folder access comes from the
+  user's explicit choice in the native open panel (security-scoped
+  bookmarks are reserved for a future step)
+- Sources persist across launches, but track runtimes (queue, playing
+  state) are session-only by design; scanned tracks reappear via rescan at
+  startup
+- Renaming or moving a file inside its source makes the old reference
+  resolve as "unavailable" — no fuzzy matching, no silent substitution
 - Network mounts (NAS) work through the same code path (playback included)
-  but were not tested on real hardware in development.
+  but have not been tested on real hardware
 - Verified playback formats (automated fixtures): WAV, AIFF, CAF (PCM),
-  M4A with AAC and M4A with Apple Lossless. FLAC/CAF/AAC are accepted by
-  AVFoundation and discoverable, but real-file playback of FLAC, raw AAC
-  (ADTS) and exotic CAF variants still needs manual verification with real
-  files; undecodable content fails gracefully (visible error + auto-skip).
-- Artwork support follows AVFoundation's `.commonIdentifierArtwork` mapping
-  (verified automated: ID3v2 APIC/PNG in mp3). Unsupported or corrupt
-  embedded artwork falls back to a generic placeholder. No external artwork
-  download, ever.
-- Space toggles play/pause via the window-wide keyboard shortcut on the play
-  button; focused text fields natively take precedence. Global media keys,
-  mini-player and crossfade are explicitly out of scope for M3.
-- Toolchain note: this machine's Command Line Tools (SDK macOS 27.0) ship
-  without `libSwiftUIMacros.dylib`, so `@State` cannot compile — the
-  Now Playing/playing indicator logic and table selection use equivalent
-  `@StateObject`-backed stores instead. Reinstalling CLT (full Xcode or a
-  fresh CLT version) restores plain `@State`; the views can then be migrated
-  back trivially.
+  M4A with AAC and M4A with Apple Lossless; FLAC and raw AAC (ADTS) are
+  discoverable but their real-file playback still needs manual verification
+- No external artwork download, ever; unsupported or corrupt embedded
+  artwork falls back to a generic placeholder
+
+## License
+
+bentō is free and **source-available**, not open-source in the OSI sense.
+The source code is publicly readable under the
+[MIT License](LICENSE) with the
+[Commons Clause License Condition v1.0](LICENSE): use, modification, and
+redistribution are free of charge, but selling the software itself is not
+permitted. See the [LICENSE](LICENSE) file for the complete license texts.
+
+Third-party license notices are preserved: bentō bundles the **IBM Plex
+Mono** typefaces by IBM Corp., licensed under the SIL Open Font License
+1.1 — the complete license text is kept in
+[`Sources/bento/Fonts/OFL.txt`](Sources/bento/Fonts/OFL.txt).
+
+## Credits
+
+bentō is designed and developed by **mū:mechanics**.
+
+IBM Plex Mono © 2017 IBM Corp. with Reserved Font Name "Plex", licensed
+under the SIL Open Font License, Version 1.1.
