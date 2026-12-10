@@ -131,15 +131,19 @@ struct SidebarView: View {
                 .background(M7Color.windowBackground)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        // Native naming sheet-as-alert: small, macOS-idiomatic text input for
-        // creating and renaming playlists (Enter confirms, Esc cancels).
-        .alert(naming.dialogTitle, isPresented: $naming.isPresented) {
-            TextField("Playlist Name", text: $naming.name)
-                .accessibilityLabel("Playlist name")
-            Button("Cancel", role: .cancel) {}
-            Button(naming.confirmButtonLabel) { confirmNameEntry() }
-        } message: {
-            Text(naming.dialogMessage)
+        // feat/playlist-emoji shared dialog: ONE sheet for "New Playlist"
+        // AND the "Rename…" context-menu action — name field with a 60×60
+        // emoji control to its left (click opens the native macOS Emoji &
+        // Symbols picker straight into the emoji draft), Remove Emoji,
+        // Cancel/Create|Save. Invalid input keeps the dialog open with an
+        // inline error; a successful confirmation writes name AND emoji in
+        // ONE mutation and closes the dialog.
+        .sheet(isPresented: $naming.isPresented) {
+            PlaylistDialogSheet(
+                state: naming,
+                onConfirm: { confirmNameEntry() },
+                onCancel: { naming.isPresented = false }
+            )
         }
         // Native delete confirmation (M5 Phase 4 wording contract: says
         // exactly what is removed from bentō and what is NOT affected).
@@ -293,6 +297,7 @@ struct SidebarView: View {
                         SidebarNavItem(
                             label: playlist.name,
                             systemImage: "music.note.list",
+                            emoji: playlist.emoji,
                             isSelected: navigation.selection == .playlist(playlist.id)
                         ) {
                             navigation.select(.playlist(playlist.id))
@@ -327,22 +332,57 @@ struct SidebarView: View {
 
     // MARK: - Playlist naming / deletion plumbing
 
+    /// Confirms the shared dialog: the VM validates BOTH drafts and
+    /// persists name + emoji in ONE mutation. Invalid input keeps the
+    /// dialog open with the drafts untouched and shows the matching inline
+    /// error — NO write and no in-memory change. All other outcomes close
+    /// the dialog (persistence failures surface through the content-area
+    /// warning banner).
     private func confirmNameEntry() {
         if let targetID = naming.targetPlaylistID {
-            // Rename: empty/whitespace-only input is rejected by the VM
-            // (`.invalidName` — the record keeps its current name). The view
-            // selection must not change on a successful rename.
-            _ = playlists.renamePlaylist(id: targetID, to: naming.name)
+            // Rename: the record keeps its identity; only the display
+            // fields change. The view selection must not change on a
+            // successful rename.
+            handleNamingOutcome(
+                playlists.renamePlaylist(id: targetID, to: naming.name, emoji: naming.emojiDraft)
+            )
         } else {
             // Create: an empty name deliberately creates nothing; persistence
             // failures surface via the warning banner in the content area.
             // On an applied creation the new playlist is selected immediately
             // so its empty content shows up on the right side (product rule).
-            let result = playlists.createPlaylist(named: naming.name)
-            if let newPlaylistID = result.playlistID {
+            let result = playlists.createPlaylist(named: naming.name, emoji: naming.emojiDraft)
+            if handleNamingOutcome(result.outcome), let newPlaylistID = result.playlistID {
                 navigation.select(.playlist(newPlaylistID))
             }
         }
+    }
+
+    /// Maps the VM outcome to the dialog: rejection → inline error + open
+    /// dialog (false); acceptance → close (true).
+    @discardableResult
+    private func handleNamingOutcome(_ outcome: PlaylistsViewModel.MutationOutcome) -> Bool {
+        switch outcome {
+        case .invalidName:
+            naming.nameError = "Please enter a playlist name."
+            return false
+        case .invalidEmoji:
+            naming.emojiError = Self.emojiErrorMessage(for: naming.emojiDraft)
+            return false
+        default:
+            naming.isPresented = false
+            return true
+        }
+    }
+
+    /// Inline error for a rejected emoji draft (mirrors the VM's
+    /// single-emoji rule in plain UI wording).
+    private static func emojiErrorMessage(for raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.count > 1 {
+            return "Please use exactly one emoji (flags, skin tones and combined emoji count as one)."
+        }
+        return "Please use a single emoji."
     }
 
     private func confirmDeletion() {
@@ -682,20 +722,39 @@ final class SidebarSectionDisclosureState: ObservableObject {
 
 /// Single selectable navigation row (plain views — see the NSTableView note
 /// on `SidebarView`).
+///
+/// feat/playlist-emoji: playlist rows may pass `emoji` to REPLACE the
+/// SF-symbol in the leading slot with their stored single emoji. The slot
+/// geometry is IDENTICAL for both variants (fixed 16 pt frame), so labels
+/// stay aligned with the Songs row and the section headers, and the label
+/// width (and thus truncation) is unchanged. Without an emoji the row
+/// renders exactly as before.
 private struct SidebarNavItem: View {
     let label: String
     let systemImage: String
+    var emoji: String? = nil
     let isSelected: Bool
     let onSelect: () -> Void
 
     var body: some View {
         HStack(spacing: 6) {
-            Image(systemName: systemImage)
-                .frame(width: 16)
-                // M7 iteration 2: text AND icon use the normal theme
-                // foreground on selected items (no orange/accent text);
-                // the visible selection comes from the background fill.
-                .foregroundStyle(M7Color.textPrimary)
+            if let emoji {
+                Text(emoji)
+                    // 12 pt (proposal): an Apple emoji renders ≈ 14–15 pt
+                    // wide at this size, so the full cluster fits the SAME
+                    // 16 pt slot the SF symbol uses.
+                    .font(M7Type.regular(12))
+                    .lineLimit(1)
+                    .frame(width: 16)
+                    .foregroundStyle(M7Color.textPrimary)
+            } else {
+                Image(systemName: systemImage)
+                    .frame(width: 16)
+                    // M7 iteration 2: text AND icon use the normal theme
+                    // foreground on selected items (no orange/accent text);
+                    // the visible selection comes from the background fill.
+                    .foregroundStyle(M7Color.textPrimary)
+            }
             Text(label)
                 .font(M7Type.sidebarEntry)
                 .foregroundStyle(M7Color.textPrimary)
@@ -714,23 +773,53 @@ private struct SidebarNavItem: View {
         .onTapGesture(perform: onSelect)
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isButton)
-        .accessibilityLabel(label)
+        .accessibilityLabel(emoji.map { "\($0) \(label)" } ?? label)
     }
 }
 
-// MARK: - Playlist naming state (M5 Phase 4)
+// MARK: - Playlist dialog state (M5 Phase 4, feat/playlist-emoji shared dialog)
 
-/// Drives the native naming alert (create + rename flow). `@State` cannot be
-/// used in this toolchain (missing SwiftUIMacros plugin — see the notes on
-/// `LibraryNavigationModel`), so the dialog state lives in a small
-/// `@StateObject` store beside the sidebar.
+/// Drives the SHARED playlist dialog (create + rename, name + emoji).
+/// `@State` cannot be used in this toolchain (missing SwiftUIMacros plugin —
+/// see the notes on `LibraryNavigationModel`), so the dialog state lives in
+/// a small `@StateObject` store beside the sidebar. Both drafts are reset to
+/// the CURRENT stored values on every open, so a Cancel can never leak a
+/// stale draft into a later session of the dialog.
 @MainActor
 private final class PlaylistNamingState: ObservableObject {
     @Published var isPresented = false
 
-    /// The current text field content; prefilled with the sensible default
+    /// The current NAME field content; prefilled with the sensible default
     /// ("New Playlist") for creation and with the CURRENT name for rename.
     @Published var name = ""
+
+    /// feat/playlist-emoji: the current EMOJI draft; prefilled with the
+    /// stored emoji for rename and empty when none is stored. The emoji
+    /// control writes it through the dedicated capture receiver; empty =
+    /// no emoji.
+    @Published var emojiDraft = ""
+
+    /// feat/playlist-emoji: the DEDICATED, invisible Emoji & Symbols
+    /// capture receiver (see `EmojiCaptureController`). The visible emoji
+    /// control is a plain accessible Button; the receiver is a hidden
+    /// AppKit text field that becomes the palette's insertion target only
+    /// while a capture session is armed.
+    let emojiCapture = EmojiCaptureController()
+
+    /// True while a picker capture session is armed — from emoji-button
+    /// activation until the choice lands, the receiver loses first
+    /// responder, or the user taps elsewhere in the dialog. The NAME field
+    /// is disabled during the session, so a palette choice can never be
+    /// inserted into it (the receiver keeps first responder instead).
+    @Published var isCapturing = false
+
+    /// Inline NAME validation error of the last rejected confirmation;
+    /// nil hides the message. Never persisted — dialog-session state only.
+    @Published var nameError: String?
+
+    /// Inline EMOJI validation error of the last rejected confirmation;
+    /// nil hides the message. Never persisted — dialog-session state only.
+    @Published var emojiError: String?
 
     /// nil ⇒ create flow; non-nil ⇒ rename that playlist (UUID preserved).
     @Published var targetPlaylistID: UUID?
@@ -741,20 +830,491 @@ private final class PlaylistNamingState: ObservableObject {
     /// Dynamic confirm button label depending on the flow.
     var confirmButtonLabel: String { targetPlaylistID == nil ? "Create" : "Save" }
 
-    var dialogMessage: String {
-        "Playlists store references to your music; the audio files themselves are never touched."
-    }
-
     func beginCreate() {
         targetPlaylistID = nil
         name = PlaylistsViewModel.defaultNewPlaylistName
+        emojiDraft = ""
+        nameError = nil
+        emojiError = nil
+        isCapturing = false
         isPresented = true
     }
 
     func beginRename(_ playlist: PlaylistRecord) {
         targetPlaylistID = playlist.id
         name = playlist.name          // show the CURRENT name when editing
+        emojiDraft = playlist.emoji ?? ""   // show the CURRENT emoji when editing
+        nameError = nil
+        emojiError = nil
+        isCapturing = false
         isPresented = true
+    }
+
+    /// feat/playlist-emoji: opens the native macOS Emoji & Symbols picker
+    /// for the DEDICATED capture receiver — the SAME path for a first
+    /// click, a repeat click and keyboard activation of the emoji button,
+    /// and ALWAYS, even when an emoji is already set (a pick REPLACES the
+    /// draft). Arming the session disables the name field for the duration,
+    /// so the choice is routed to the receiver and can never reach the
+    /// name.
+    func openEmojiPicker() {
+        isCapturing = true
+        emojiCapture.openPicker()
+    }
+
+    /// Ends the armed capture session (name field enabled again). Called
+    /// when a choice landed, the receiver lost first responder, or the
+    /// user tapped elsewhere in the dialog.
+    func endEmojiCaptureSession() {
+        isCapturing = false
+    }
+}
+
+// MARK: - Shared playlist dialog (feat/playlist-emoji)
+
+/// The ONE dialog for "New Playlist" and "Rename…": the 60×60 emoji control
+/// LEFT of the name field, inline validation feedback and the
+/// Cancel/Create|Save action row.
+///
+/// Surface: bentō's adaptive CARD surface (`M7Color.surface`, corner radius
+/// 10 like the content/playbar cards), IBM Plex Mono type and the primary
+/// text color. The emoji control and both action buttons use the playbar
+/// button surface (`M7Color.controlButtonFill`) with the playbar's 6 pt
+/// corner radius; "Create"/"Save" is emphasized with a Burnt Vermilion
+/// (`M7Color.accent`) BORDER while keeping readable primary text on the
+/// button surface — "Cancel" stays neutral. Return confirms, Esc cancels.
+///
+/// Confirmation is NOT executed inside this view: `onConfirm` routes back
+/// to `SidebarView.confirmNameEntry()` (one-decision-owner pattern), so the
+/// PlaylistsViewModel outcome decides whether the dialog closes or an
+/// inline error appears. Cancel discards BOTH drafts (the state store
+/// re-seeds them on every open).
+private struct PlaylistDialogSheet: View {
+    @ObservedObject var state: PlaylistNamingState
+    let onConfirm: () -> Void
+    let onCancel: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 20) {
+            Text(state.dialogTitle)
+                .font(M7Type.medium(18))
+                .foregroundStyle(M7Color.textPrimary)
+
+            HStack(alignment: .top, spacing: 16) {
+                emojiControl
+                nameColumn
+            }
+
+            HStack(spacing: 8) {
+                Spacer(minLength: 0)
+                DialogTextButton(title: "Cancel", isPrimary: false, action: onCancel)
+                    .keyboardShortcut(.cancelAction)
+                DialogTextButton(
+                    title: state.confirmButtonLabel,
+                    isPrimary: true,
+                    action: onConfirm
+                )
+                .keyboardShortcut(.defaultAction)
+            }
+            .padding(.top, 4)
+        }
+        .padding(24)
+        .frame(width: 420)
+        .background(
+            RoundedRectangle(cornerRadius: 10)
+                .fill(M7Color.surface)
+        )
+        // Neutral initial focus target (sheet AppKit focus lifecycle): the
+        // sheet hosts the content and, on becoming key, AppKit installs the
+        // initial key-view first responder — the NAME field — selecting its
+        // whole text and drawing the focus ring. The clearer observes the
+        // window's did-become-key lifecycle (NO timers, no delayed resets)
+        // and clears that ONE automatic field-editor focus right at
+        // presentation, so both dialogs open with the prefilled name and
+        // the emoji preview IDLE: no selection, no caret, no ring. Click
+        // and Tab focus afterwards are untouched (the guard only clears an
+        // automatic field-editor focus at open, never during an armed
+        // capture session).
+        .background(
+            SheetInitialFocusClearer(shouldClear: { !state.isCapturing })
+        )
+        // bentō's capture session ends WITH the sheet: dismissing via
+        // Cancel/Create/Save (or the close path) disarms the session — the
+        // beginCreate/beginRename re-seeds and controlTextDidEndEditing
+        // cover the remaining paths.
+        .onDisappear { state.endEmojiCaptureSession() }
+        // Escape hatch out of an armed capture session: tapping anywhere
+        // else in the dialog (the disabled name field or the empty surface)
+        // disarms the session and re-enables the name field. Child buttons
+        // (emoji control, Cancel/Create|Save) consume their own taps, so
+        // this never fights the emoji button's open-picker action.
+        .onTapGesture { state.endEmojiCaptureSession() }
+    }
+
+    // MARK: Emoji control (60×60 button, playbar button surface, radius 6)
+
+    /// The emoji control is a REAL accessible BUTTON (no editable text on
+    /// the visible surface): 60×60 playbar button surface with the 32 pt
+    /// emoji preview — or the DEFAULT playlist icon (`music.note.list`) as
+    /// the fallback display when no emoji is set. Its action opens the
+    /// native macOS Emoji & Symbols picker for the dedicated invisible
+    /// capture receiver, so the preview NEVER shows a caret, selection or
+    /// I-beam; the chosen emoji replaces the draft preview immediately.
+    /// Activation works by click AND keyboard (Tab + Space/Return), always
+    /// — even when an emoji is already set (a pick REPLACES the draft).
+    private var emojiControl: some View {
+        VStack(alignment: .center, spacing: 12) {
+            Button {
+                state.openEmojiPicker()
+            } label: {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 6)
+                        .fill(M7Color.controlButtonFill)
+                    if state.emojiDraft.isEmpty {
+                        Image(systemName: "music.note.list")
+                            .font(.system(size: 24, weight: .medium))
+                            .foregroundStyle(M7Color.controlButtonSymbol)
+                    } else {
+                        Text(state.emojiDraft)
+                            .font(.system(size: 32))
+                            .foregroundStyle(M7Color.textPrimary)
+                            .lineLimit(1)
+                    }
+                }
+                .frame(width: 60, height: 60)
+                .contentShape(Rectangle())
+                // Dedicated INVISIBLE Emoji & Symbols capture receiver,
+                // anchored INSIDE the button's geometry (1×1 pt, centered,
+                // transparent, no focus ring): the compact macOS picker
+                // anchors its arrow at the first-responder text field's
+                // frame — so the picker appears at the EMOJI BUTTON, not at
+                // the name field. The receiver is registered with the
+                // state's controller; the button action focuses it before
+                // opening the palette.
+                .overlay(
+                    PlaylistEmojiCaptureField(
+                        controller: state.emojiCapture,
+                        draft: $state.emojiDraft,
+                        error: $state.emojiError,
+                        onSessionEnd: { state.endEmojiCaptureSession() }
+                    )
+                    .frame(width: 1, height: 1)
+                    .opacity(0.01)
+                )
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Playlist emoji")
+            .accessibilityValue(state.emojiDraft.isEmpty ? "No emoji set" : state.emojiDraft)
+            .accessibilityHint("Opens the macOS emoji picker. The chosen emoji replaces the preview. Empty removes the emoji.")
+            .help("Playlist emoji — click to open the emoji picker")
+
+            if !state.emojiDraft.isEmpty {
+                // Compact text action UNDER the preview with 12 pt vertical
+                // space above (6 pt base rhythm + the required 6 pt extra):
+                // restores the default icon preview; the removal is
+                // persisted (emoji = nil) when the user confirms the dialog.
+                Button {
+                    state.emojiDraft = ""
+                } label: {
+                    Text("Remove Emoji")
+                        .font(M7Type.regular(12))
+                        .foregroundStyle(M7Color.textPrimary)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("Remove Emoji")
+                .accessibilityLabel("Remove Emoji")
+            }
+        }
+        .accessibilityElement(children: .contain)
+    }
+
+    // MARK: Name column
+
+    private var nameColumn: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Name")
+                .font(M7Type.regular(14))
+                .foregroundStyle(M7Color.textPrimary)
+
+            TextField("Playlist Name", text: $state.name)
+                .textFieldStyle(.roundedBorder)
+                .font(M7Type.regular(14))
+                // Name protection: while a picker capture session is armed
+                // the field cannot take first responder, so a palette
+                // choice can never be inserted into it. The session ends
+                // when the choice lands, the receiver loses first responder
+                // or the user taps elsewhere in the dialog.
+                .disabled(state.isCapturing)
+                .accessibilityLabel("Playlist name")
+
+            if let message = state.nameError {
+                Text(message)
+                    .font(M7Type.regular(11))
+                    .foregroundStyle(Color.red)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if let message = state.emojiError {
+                Text(message)
+                    .font(M7Type.regular(11))
+                    .foregroundStyle(Color.red)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+}
+
+// MARK: - Dialog text buttons (feat/playlist-emoji)
+
+/// One shared text-button style for the dialog action row, sized to its
+/// label: IBM Plex Mono 14 pt. "Cancel" stays NEUTRAL (playbar button
+/// surface `M7Color.controlButtonFill`, primary text color). The PRIMARY
+/// action ("Create"/"Save") is a SOLID Burnt Vermilion family fill
+/// (`M7Color.primaryActionFill`, the darker scoped shade) with a LIGHT
+/// label in both modes — ≈ 5.0:1 contrast at this 14 pt label size (the
+/// plain accent would only reach ≈ 3.55:1). The previous permanent accent
+/// outline is replaced by the solid fill. Keyboard focus stays the native
+/// system focus ring, visually distinct from the filled surfaces.
+private struct DialogTextButton: View {
+    let title: String
+    let isPrimary: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Text(title)
+                .font(M7Type.regular(14))
+                .foregroundStyle(isPrimary ? Color.white : M7Color.textPrimary)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 6)
+                .background(
+                    RoundedRectangle(cornerRadius: 6)
+                        .fill(isPrimary
+                              ? M7Color.primaryActionFill
+                              : M7Color.controlButtonFill)
+                )
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+// MARK: - Sheet initial focus clearer (feat/playlist-emoji)
+
+/// Neutral initial focus for the shared playlist dialog, using the sheet's
+/// AppKit focus lifecycle (NO timers, no delayed resets): a macOS sheet
+/// window installs its initial key-view first responder — SwiftUI-hosted
+/// sheets pick the first focusable element, the NAME field — selecting its
+/// whole text and drawing the system focus ring. This representable
+/// observes `NSWindow.didBecomeKeyNotification` for the sheet's window and
+/// clears that ONE automatic field-editor focus right at presentation, so
+/// both dialogs open with the prefilled name and the emoji preview IDLE
+/// (no selection, no caret, no ring).
+///
+/// Guards that keep normal interaction intact:
+/// - Only a FIELD EDITOR (`NSText`) is cleared — a plain first responder
+///   is never touched.
+/// - `shouldClear` (wired to `!state.isCapturing`) keeps an ARMED emoji
+///   capture session untouched.
+/// - The attempt runs at window attachment AND once after did-become-key
+///   (single runloop hop, not a timer) — whichever lands after SwiftUI's
+///   focus installation wins; the `didClear` flag makes it exactly once
+///   per presentation (fresh view identity on every sheet open).
+/// - Click and Tab focus afterwards are never cleared.
+private struct SheetInitialFocusClearer: NSViewRepresentable {
+    let shouldClear: () -> Bool
+
+    func makeNSView(context: Context) -> NeutralFocusClearingView {
+        let view = NeutralFocusClearingView()
+        view.shouldClear = shouldClear
+        return view
+    }
+
+    func updateNSView(_ nsView: NeutralFocusClearingView, context: Context) {
+        nsView.shouldClear = shouldClear
+    }
+}
+
+@MainActor
+private final class NeutralFocusClearingView: NSView {
+
+    var shouldClear: (() -> Bool)?
+    private var didClear = false
+    private var keyObserver: (any NSObjectProtocol)?
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        guard let window else { return }
+        // Attach-time attempt (focus may already be installed) plus the
+        // AppKit lifecycle hook: ONE clear when this sheet window becomes
+        // key — a single runloop hop after the notification, no timers.
+        clearInitialFocusIfNeeded()
+        keyObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.didBecomeKeyNotification,
+            object: window,
+            queue: .main
+        ) { [weak self] _ in
+            DispatchQueue.main.async { [weak self] in
+                self?.clearInitialFocusIfNeeded()
+            }
+        }
+    }
+
+    private func clearInitialFocusIfNeeded() {
+        guard !didClear, let window else { return }
+        // Only the automatic field-editor focus (caret + select-all + ring)
+        // is cleared; an armed capture session is never disturbed.
+        guard window.firstResponder is NSText, shouldClear?() ?? true else { return }
+        window.makeFirstResponder(nil)
+        didClear = true
+        if let keyObserver {
+            NotificationCenter.default.removeObserver(keyObserver)
+            self.keyObserver = nil
+        }
+    }
+
+    deinit {
+        if let keyObserver {
+            NotificationCenter.default.removeObserver(keyObserver)
+        }
+    }
+}
+
+// MARK: - Emoji picker capture receiver (feat/playlist-emoji)
+
+/// The dedicated, INVISIBLE Emoji & Symbols receiver for the shared dialog.
+/// The native palette inserts its selection into the FIRST RESPONDER text
+/// client of the key window, so the receiver is a tiny hidden AppKit
+/// `NSTextField` (1×1 pt, transparent, no focus ring) that the emoji
+/// button's action focuses BEFORE opening the palette — activated ONLY
+/// then, never on dialog open. The VISIBLE preview is a plain accessible
+/// Button, so it can never show a caret, selection or I-beam cursor.
+///
+/// Session lifecycle (arm → route → disarm):
+/// 1. `PlaylistNamingState.openEmojiPicker()` (click OR keyboard
+///    activation of the emoji button, ALWAYS — even when an emoji is
+///    already set) arms the session (`isCapturing`), focuses the receiver
+///    and opens the palette via `NSApp.orderFrontCharacterPalette` (the
+///    public action behind "Edit ▸ Emoji & Symbols").
+/// 2. The palette inserts into the receiver's field editor;
+///    `controlTextDidChange` takes the LAST complete grapheme cluster of
+///    what arrived, runs it through the SAME validation the VM uses and
+///    sets the draft (REPLACE semantics — picking twice replaces the
+///    preview). Non-emoji input (a pasted letter, a bare digit) is
+///    REJECTED: the draft is unchanged and the inline error is surfaced —
+///    never silently rewritten.
+/// 3. A landed choice DISARMS the session (name field enabled again). The
+///    receiver KEEPS first responder, so a subsequent pick is still routed
+///    here; clicking the emoji button re-arms (and re-opens/re-fronts the
+///    palette). Disarming also happens when the receiver loses first
+///    responder or when the user taps elsewhere in the dialog.
+///
+/// Name protection: while armed, the name field is DISABLED (it cannot
+/// take first responder), so a palette choice can never be inserted into
+/// it. Residual edge (no macOS API exposes the palette's open state): if
+/// the user deliberately clicks the name field AFTER the session disarmed
+/// while the palette is still open, macOS inserts there — visible in the
+/// name draft, NOT silently stripped or rewritten.
+private struct PlaylistEmojiCaptureField: NSViewRepresentable {
+    let controller: EmojiCaptureController
+    @Binding var draft: String
+    @Binding var error: String?
+    let onSessionEnd: () -> Void
+
+    func makeNSView(context: Context) -> NSTextField {
+        let field = EmojiCaptureNSTextField()
+        field.delegate = context.coordinator
+        field.isBordered = false
+        field.isBezeled = false
+        field.drawsBackground = false
+        field.focusRingType = .none   // invisible receiver: no visible focus artifact
+        field.font = .systemFont(ofSize: 12)
+        field.textColor = .clear      // nothing visible even if it ever drew
+        controller.field = field
+        return field
+    }
+
+    func updateNSView(_ field: NSTextField, context: Context) {
+        controller.field = field
+        // One-way sync guard: only push SwiftUI state into the receiver
+        // when it differs (Remove Emoji, prefill, error restore) — never
+        // fight the field editor's own caret.
+        if field.stringValue != draft {
+            field.stringValue = draft
+        }
+        context.coordinator.parent = self
+    }
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(self)
+    }
+
+    @MainActor
+    final class Coordinator: NSObject, NSTextFieldDelegate {
+        var parent: PlaylistEmojiCaptureField
+
+        init(_ parent: PlaylistEmojiCaptureField) {
+            self.parent = parent
+        }
+
+        /// Palette insertion / typing into the receiver.
+        func controlTextDidChange(_ notification: Notification) {
+            guard let field = notification.object as? NSTextField else { return }
+            let inserted = field.stringValue
+
+            if let cluster = inserted.last.map(String.init),
+               PlaylistsViewModel.normalizedEmoji(for: cluster) != nil {
+                parent.draft = cluster
+                parent.error = nil
+                // The choice landed → end the protected session (name field
+                // enabled again); the receiver keeps first responder, so
+                // further picks still route here until focus moves.
+                parent.onSessionEnd()
+            } else if inserted.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                // The receiver was emptied (backspace / cut) — the explicit
+                // "remove" gesture of the emoji control.
+                parent.draft = ""
+                parent.error = nil
+            } else {
+                // Rejected non-emoji input: visible inline feedback, draft
+                // and receiver text restored — nothing is silently
+                // rewritten.
+                parent.error = "Please use a single emoji."
+            }
+            // Normalize the receiver text back to the draft.
+            field.stringValue = parent.draft
+        }
+
+        /// The receiver lost first responder (the user activated another
+        /// focusable control) → the protected session ends.
+        func controlTextDidEndEditing(_ notification: Notification) {
+            parent.onSessionEnd()
+        }
+    }
+}
+
+/// The capture receiver's field class. Deliberately a plain NSTextField
+/// WITHOUT any mouse-down behavior: it is invisible and is never clicked —
+/// the emoji BUTTON owns the open-picker action.
+@MainActor
+final class EmojiCaptureNSTextField: NSTextField {}
+
+/// Owns the dialog's dedicated capture receiver: focuses the hidden field
+/// (first responder ⇒ the palette's insertion target AND anchor — the
+/// compact macOS picker anchors its arrow at the receiver's frame, which
+/// lives INSIDE the 60×60 emoji button geometry), THEN opens the native
+/// palette — deferred one runloop hop so the focus change settles first.
+/// The receiver is registered by `PlaylistEmojiCaptureField`.
+@MainActor
+final class EmojiCaptureController {
+    fileprivate weak var field: NSTextField?
+
+    func openPicker() {
+        guard let field, let window = field.window else { return }
+        window.makeFirstResponder(field)
+        DispatchQueue.main.async {
+            NSApp.orderFrontCharacterPalette(nil)
+        }
     }
 }
 

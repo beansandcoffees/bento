@@ -63,6 +63,11 @@ public final class PlaylistsViewModel: ObservableObject {
         /// The change was NOT saved. A human-readable reason is attached; the
         /// UI surfaces it via `persistenceFailureMessage`.
         case notPersisted(reason: String)
+        /// feat/playlist-emoji: the proposed emoji input is not exactly ONE
+        /// complete emoji grapheme (plain text, bare digits or multiple
+        /// emojis). Deliberately NOT performed (no save, no in-memory
+        /// change); the editing surface stays open with an inline error.
+        case invalidEmoji
         /// Session-only mode (no store): the change is applied in memory but
         /// persists nothing by design.
         case appliedSessionOnly
@@ -145,6 +150,143 @@ public final class PlaylistsViewModel: ObservableObject {
         return trimmed.isEmpty ? nil : trimmed
     }
 
+    // MARK: - Emoji (feat/playlist-emoji)
+
+    /// Normalizes a user-proposed playlist emoji: whitespace is trimmed and
+    /// the result is accepted ONLY when it is exactly ONE complete emoji
+    /// grapheme cluster. Returns nil for empty/whitespace-only input (the
+    /// "remove" case) AND for every invalid input — callers must
+    /// distinguish the two through the trimmed emptiness, exactly like
+    /// `setEmoji` does.
+    ///
+    /// Why grapheme clusters cover all the documented emoji shapes:
+    /// - Flags ("🇩🇪") are TWO Regional Indicator scalars that Swift joins
+    ///   into ONE `Character`.
+    /// - Skin tones ("👍🏽") are the base emoji plus ONE modifier scalar —
+    ///   still one cluster.
+    /// - Keycaps ("1️⃣") are digit + variation selector-16 + combining
+    ///   enclosing keycap — one cluster.
+    /// - Joined/ZWJ sequences ("👨‍👩‍👧") concatenate many pictographic
+    ///   scalars with ZERO-WIDTH JOINERs — one cluster.
+    /// A bare letter or a bare digit is ONE cluster but NOT an emoji, and
+    /// a multi-emoji paste ("🎉🚀") fails the single-cluster rule — see
+    /// `isEmojiGrapheme` for the emoji-capable vs. actual-emoji-input
+    /// distinction.
+    public static func normalizedEmoji(for raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count == 1, let only = trimmed.first,
+              isEmojiGrapheme(only) else {
+            return nil
+        }
+        return trimmed
+    }
+
+    /// Shared-dialog input projection (feat/playlist-emoji): classifies raw
+    /// dialog input into the emoji to store (`nil` = cleared/none) plus the
+    /// validity flag the dialog needs to keep itself open with an inline
+    /// error. Valid ⇔ empty/whitespace-only (none) OR exactly one complete
+    /// emoji grapheme; anything else is invalid.
+    static func normalizedEmojiInput(for raw: String) -> (emoji: String?, isValid: Bool) {
+        if let emoji = normalizedEmoji(for: raw) { return (emoji, true) }
+        let cleared = raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        return (nil, cleared)
+    }
+
+    /// True when `character` is ONE complete, actually EMOJI-presenting
+    /// grapheme cluster — the "actual emoji input" half of the
+    /// emoji-capable vs. actual-input distinction:
+    ///
+    /// - ACCEPTED: emoji with default emoji presentation ("🎉", via
+    ///   `Unicode.Scalar.Properties.isEmojiPresentation`), flags (exactly
+    ///   two Regional Indicators, U+1F1E6…U+1F1FF), skin-tone variants
+    ///   (an `isEmojiModifier` scalar joined to an emoji base), keycap
+    ///   sequences (base + U+FE0F variation selector-16 + U+20E3
+    ///   combining keycap — the markers decide, the ASCII base never
+    ///   counts) and VS-16-forced emoji presentation of a
+    ///   text-presentation base ("❤️" = U+2764 + U+FE0F).
+    /// - REJECTED: plain letters ("a"), bare digits ("1", "5") — the
+    ///   digits are emoji-CAPABLE scalars (the keycap family), but without
+    ///   U+FE0F + U+20E3 they never render as an emoji — bare text-
+    ///   presentation codepoints ("❤" without VS-16) and bare glue
+    ///   scalars (skin-tone modifier alone, ZWJ alone, VS-16 alone).
+    ///
+    /// Toolchain note: this Command-Line-Tools toolchain exposes NO
+    /// Extended_Pictographic / isEmoji Character API, so the classification
+    /// is built from the four available scalar properties
+    /// (`isEmojiPresentation`, `isEmojiModifier`, `isEmojiModifierBase`,
+    /// `isVariationSelector`) plus fixed codepoint knowledge for the glue
+    /// and marker scalars (ZWJ U+200D, VS-16 U+FE0F, keycap U+20E3, the
+    /// Regional Indicator range). A text-presentation base is only
+    /// redeemable through an explicit U+FE0F marker; ASCII letters and
+    /// digits are never redeemable at all (their only emoji shapes carry
+    /// the U+20E3 keycap marker).
+    private static func isEmojiGrapheme(_ character: Character) -> Bool {
+        var hasEmojiPresentation = false
+        var hasVS16 = false
+        var hasKeycapMark = false
+        var hasEmojiBase = false          // isEmojiModifierBase / other emoji-capable base
+        var hasRedeemableTextBase = false // non-ASCII text base, emoji only via VS-16
+        var hasASCIIBase = false          // letters/digits: never an emoji base
+        var regionalIndicators = 0
+        var allRegionalIndicators = true
+
+        for scalar in character.unicodeScalars {
+            let value = scalar.value
+            let properties = scalar.properties
+            if properties.isVariationSelector {
+                // VS-15 (U+FE0E) is neutral glue; only VS-16 (U+FE0F) marks
+                // a forced emoji presentation.
+                allRegionalIndicators = false
+                if value == 0xFE0F { hasVS16 = true }
+            } else if value == 0x200D {
+                allRegionalIndicators = false   // zero-width joiner: glue only
+            } else if properties.isEmojiPresentation {
+                allRegionalIndicators = false
+                hasEmojiPresentation = true
+            } else if properties.isEmojiModifier {
+                allRegionalIndicators = false   // skin tone (needs a base)
+            } else if (0x1F1E6...0x1F1FF).contains(value) {
+                regionalIndicators += 1
+            } else if value == 0x20E3 {
+                allRegionalIndicators = false
+                hasKeycapMark = true
+            } else if properties.isEmojiModifierBase {
+                allRegionalIndicators = false
+                hasEmojiBase = true
+            } else {
+                allRegionalIndicators = false
+                if value < 0x80 && scalar.isASCII {
+                    hasASCIIBase = true         // letters and bare digits land here
+                } else {
+                    hasRedeemableTextBase = true // ©/™/❤-class text bases
+                }
+            }
+        }
+
+        // Flags: the whole cluster must be exactly the two Regional
+        // Indicators — one indicator alone is not an emoji.
+        if allRegionalIndicators { return regionalIndicators == 2 }
+
+        // Keycap sequences: base digit/letter (an ASCII base that can never
+        // be an emoji by itself) + VS-16 + the combining keycap marker —
+        // both markers present make the cluster a keycap emoji ("1️⃣").
+        if hasKeycapMark { return hasVS16 }
+
+        // Without ANY emoji-capable or redeemable base there is nothing an
+        // emoji could render from (bare skin-tone modifier, bare glue, …).
+        guard hasEmojiPresentation || hasEmojiBase || hasRedeemableTextBase else {
+            return false
+        }
+        // Default emoji presentation anywhere makes the cluster an emoji
+        // (plain emoji, skin-tone variants, joined ZWJ sequences).
+        if hasEmojiPresentation { return true }
+        // VS-16 forces the emoji presentation of a text-presentation base
+        // ("❤️", "©️"); bare ASCII letters/digits never do.
+        if hasVS16 { return !hasASCIIBase }
+        // Base without any presentation marker.
+        return false
+    }
+
     // MARK: - Queries (read-through, no duplication)
 
     /// All persisted playlists, in the document's stored order (creation
@@ -182,16 +324,26 @@ public final class PlaylistsViewModel: ObservableObject {
 
     // MARK: - Lifecycle (create / rename / delete)
 
-    /// Creates a new playlist and persists it immediately. The name is
-    /// normalized (trimmed); empty or whitespace-only names are rejected
-    /// with `.invalidName` and no record is created. Multiple playlists may
-    /// share a display name — identity is the UUID.
+    /// Creates a new playlist and persists it immediately — name AND
+    /// optional emoji in ONE record write (feat/playlist-emoji shared
+    /// dialog). The name is normalized (trimmed); empty or whitespace-only
+    /// names are rejected with `.invalidName`. The emoji follows the
+    /// single-emoji rule of `normalizedEmoji`: empty/whitespace-only means
+    /// "no emoji", exactly one complete emoji grapheme is stored, anything
+    /// else is rejected with `.invalidEmoji` — in both rejection cases no
+    /// record is created. Multiple playlists may share a display name —
+    /// identity is the UUID.
     @discardableResult
-    public func createPlaylist(named rawName: String) -> PlaylistCreationResult {
+    public func createPlaylist(named rawName: String,
+                               emoji rawEmoji: String = "") -> PlaylistCreationResult {
         guard let name = Self.normalizedName(for: rawName) else {
             return PlaylistCreationResult(playlistID: nil, outcome: .invalidName)
         }
-        let record = PlaylistRecord(name: name)
+        let emojiInput = Self.normalizedEmojiInput(for: rawEmoji)
+        guard emojiInput.isValid else {
+            return PlaylistCreationResult(playlistID: nil, outcome: .invalidEmoji)
+        }
+        let record = PlaylistRecord(name: name, emoji: emojiInput.emoji)
         let result = persist(record)
         // The identity is only reported when the record ACTUALLY exists in
         // the working state (persisted / session-only / failed save where
@@ -203,15 +355,37 @@ public final class PlaylistsViewModel: ObservableObject {
         )
     }
 
-    /// Renames an existing playlist. The UUID, all track references and
-    /// their order are preserved; only the display name changes.
+    /// Renames an existing playlist and PRESERVES its optional emoji (the
+    /// emoji-less convenience overload for callers that only touch the
+    /// name). The UUID and all track references with their order are
+    /// preserved; only the display fields change.
     @discardableResult
     public func renamePlaylist(id: UUID, to rawName: String) -> MutationOutcome {
+        guard let record = playlist(withID: id) else { return .unchanged }
+        return renamePlaylist(id: id, to: rawName, emoji: record.emoji ?? "")
+    }
+
+    /// feat/playlist-emoji shared dialog: saves name AND optional emoji in
+    /// ONE record mutation (one `persist`, one atomic save, identical
+    /// outcomes and warning surfacing). Validation order: the name first
+    /// (`.invalidName` for empty/whitespace-only), then the emoji
+    /// (`.invalidEmoji` for anything that is not empty or exactly one
+    /// complete emoji grapheme) — no write and no in-memory change in
+    /// either case. When BOTH fields are unchanged, `.unchanged` reports
+    /// the no-op without a write. A cleared input stores `nil`.
+    @discardableResult
+    public func renamePlaylist(id: UUID, to rawName: String,
+                               emoji rawEmoji: String) -> MutationOutcome {
         guard var record = playlist(withID: id) else { return .unchanged }
         guard let name = Self.normalizedName(for: rawName) else { return .invalidName }
-        guard name != record.name else { return .unchanged }
+        let emojiInput = Self.normalizedEmojiInput(for: rawEmoji)
+        guard emojiInput.isValid else { return .invalidEmoji }
+        guard name != record.name || emojiInput.emoji != record.emoji else {
+            return .unchanged
+        }
         record.name = name
-        return persist(record, actionDescription: "The playlist was renamed").outcome
+        record.emoji = emojiInput.emoji
+        return persist(record, actionDescription: "The playlist was updated").outcome
     }
 
     /// Deletes a playlist record. ONLY bentō's stored reference list is

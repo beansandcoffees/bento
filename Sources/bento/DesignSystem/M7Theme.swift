@@ -53,6 +53,15 @@ enum M7Color {
     /// "Accents": "Burnt Vermilion" #D36B3D (same in Light and Dark).
     static let accent = Color(hex: 0xD36B3D)
 
+    /// feat/playlist-emoji: darker Burnt Vermilion for the shared playlist
+    /// dialog's SOLID primary action fill ("Create"/"Save") with a LIGHT
+    /// label in both modes. The plain #D36B3D with a #FFFFFF label reaches
+    /// only ≈ 3.55:1 contrast — below the 4.5:1 WCAG AA requirement at the
+    /// dialog's 14 pt Plex Mono Regular label size — so this scoped shade
+    /// (≈ 82 % of the accent, same hue family) is used ONLY for these
+    /// primary actions: ≈ 5.0:1 with a #FFFFFF label in Light AND Dark.
+    static let primaryActionFill = Color(hex: 0xAD5832)
+
     /// "Music Controls Buttons — Background": Light Warm Graphite 12 %,
     /// Dark Warm Graphite #302F2B (solid, darker than the card surface).
     static let controlButtonFill = dynamic(

@@ -27,16 +27,27 @@ public struct SourceRecord: Identifiable, Hashable, Codable, Sendable {
 ///
 /// `trackRefs` erhält bewusst die Einfügereihenfolge; die Playlist-Ordnung
 /// baut direkt auf diesem Array auf.
+///
+/// `emoji` (feat/playlist-emoji) ist ein OPTIONALES, von `name`
+/// getrenntes Deko-Emblem: genau ein vollständiges Emoji-Grapheme-Cluster
+/// (der Store pflegt es nur über `PlaylistsViewModel.setEmoji`, das die
+/// Normalisierung erzwingt). Rückwärtskompatibilität: ältere Dokumente
+/// ohne dieses Feld dekodieren zu `nil` (Codable-Optionals nutzen
+/// `decodeIfPresent`) — das Schema-Versionsgate bleibt unberührt, es gibt
+/// KEINE Migration und keinen neuen Schreibpfad; `nil` wird als
+/// fehlender Key encodiert.
 public struct PlaylistRecord: Identifiable, Hashable, Codable, Sendable {
     public let id: UUID
     public var name: String
+    public var emoji: String?
     public var dateCreated: Date
     public var trackRefs: [TrackRef]
 
-    public init(id: UUID = UUID(), name: String,
+    public init(id: UUID = UUID(), name: String, emoji: String? = nil,
                 dateCreated: Date = Date(), trackRefs: [TrackRef] = []) {
         self.id = id
         self.name = name
+        self.emoji = emoji
         self.dateCreated = dateCreated
         self.trackRefs = trackRefs
     }

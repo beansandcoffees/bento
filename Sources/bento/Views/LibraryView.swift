@@ -89,7 +89,31 @@ struct LibraryView: View {
 
     @ViewBuilder
     private var contentHeader: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
+        HStack(alignment: .firstTextBaseline, spacing: 16) {
+            // feat/playlist-emoji (revised): the playlist's optional emoji
+            // directly BEFORE the title with a 16 pt gap, 52 pt (Plex Mono
+            // Medium, same family as the title). VERTICALLY CENTERED
+            // against the title while the title itself keeps the shared
+            // firstTextBaseline with the statistics: the alignment guide
+            // puts the emoji's vertical midpoint ≈ 21 pt ABOVE the baseline
+            // — the title's vertical center (Plex Mono 60 pt cap height
+            // ≈ 42 pt, half = 21 pt). Start value, fine-tune visually.
+            // Rendered ONLY when an emoji is stored — without one nothing
+            // renders, so the title keeps its exact current leading
+            // position. The emoji is `fixedSize` (it never compresses), so
+            // a long title still truncates FIRST — the statistics' trailing
+            // anchor, the single flexible spacer and the ViewThatFits
+            // spacing fallback stay untouched.
+            if let emoji = headerEmoji {
+                Text(emoji)
+                    .font(M7Type.medium(52))
+                    .foregroundStyle(M7Color.textPrimary)
+                    .fixedSize()
+                    .alignmentGuide(.firstTextBaseline) { d in
+                        d.height / 2 + 21
+                    }
+                    .help(headerTitle)
+            }
             Text(headerTitle)
                 // M7: Playlist Header "Title" — 60 pt, Medium. The 60 pt
                 // render height corresponds to the documented 78 px header
@@ -172,6 +196,19 @@ struct LibraryView: View {
             return playlists.playlist(withID: id)?.name ?? "Playlist"
         case nil:
             return "bentō"
+        }
+    }
+
+    /// feat/playlist-emoji: the OPTIONAL playlist emoji of the open
+    /// playlist — shown before the header title. Read-through to the store
+    /// document like `headerTitle`, so it follows save/reload and renames
+    /// without extra state. Non-playlist destinations never show an emoji.
+    private var headerEmoji: String? {
+        switch navigation.selection {
+        case .playlist(let id):
+            return playlists.playlist(withID: id)?.emoji
+        default:
+            return nil
         }
     }
 
