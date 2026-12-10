@@ -85,7 +85,7 @@ struct LibraryView: View {
         }
     }
 
-    // MARK: - Content header (identified destination + track count)
+    // MARK: - Content header (identified destination + track list statistics)
 
     @ViewBuilder
     private var contentHeader: some View {
@@ -98,18 +98,66 @@ struct LibraryView: View {
                 .foregroundStyle(M7Color.textPrimary)
                 .lineLimit(1)
                 .help(headerTitle)
-            if let count = headerTrackCount {
-                Text("\(count) track\(count == 1 ? "" : "s")")
-                    // M7: "Meta Infos" — 12 pt, Regular.
-                    .font(M7Type.metaInfo)
-                    .foregroundStyle(.secondary)
+            if let stats = headerStats {
+                // feat/playlist-header refinement: ONE flexible spacer, NO
+                // trailing spacer — the group is anchored to the trailing
+                // content inset (32 pt total from the content area's right
+                // edge, final design value) and grows leftward.
+                // `ViewThatFits` picks the 28 pt group spacing when it fits,
+                // else the compact 12 pt fallback; both variants report
+                // their ideal width (fixedSize), so the truncating title
+                // always gives way FIRST and all four values stay on ONE
+                // readable line even at the 860 pt window minimum beside
+                // very long names (the title tooltip preserves the full
+                // name).
+                Spacer(minLength: 12)
+                ViewThatFits(in: .horizontal) {
+                    headerStatsGroup(stats, groupSpacing: 28)
+                    headerStatsGroup(stats, groupSpacing: 12)
+                }
             }
-            Spacer(minLength: 0)
         }
         .padding(.leading, 24)
-        .padding(.trailing, 16)
-        .padding(.top, 12)
-        .padding(.bottom, 12)
+        // Final design insets around the ENTIRE title-and-statistics row:
+        // leading 24 pt (unchanged), trailing 40 pt total from the right
+        // edge of the content area, and 28 pt vertical padding top and
+        // bottom (was 12 pt per side) — ONE shared geometry for Songs,
+        // Music Source and playlist headers at every window width.
+        .padding(.trailing, 40)
+        .padding(.top, 28)
+        .padding(.bottom, 28)
+    }
+
+    /// One statistics group at the given group spacing (28 pt normal and
+    /// wide widths, 12 pt compact fallback — the pair `ViewThatFits`
+    /// chooses from). IBM Plex Mono Regular 14 pt in the SAME adaptive
+    /// primary color as the song title cells, for text and icons alike;
+    /// no separators between the groups.
+    private func headerStatsGroup(
+        _ stats: TrackListHeaderStats,
+        groupSpacing: CGFloat
+    ) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: groupSpacing) {
+            headerStat("clock", stats.durationText)
+            headerStat("music.note", stats.songLabel)
+            headerStat("figure.dance", stats.artistLabel)
+            headerStat("music.note.square.stack", stats.albumLabel)
+        }
+        .fixedSize()
+    }
+
+    /// One icon-and-value statistic: 5 pt between icon and value.
+    private func headerStat(_ symbolName: String, _ value: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 5) {
+            Image(systemName: symbolName)
+                .font(M7Type.regular(14))
+                .foregroundStyle(M7Color.textPrimary)
+            Text(value)
+                .font(M7Type.regular(14))
+                .foregroundStyle(M7Color.textPrimary)
+                .lineLimit(1)
+        }
+        .fixedSize()
     }
 
     private var headerTitle: String {
@@ -127,18 +175,28 @@ struct LibraryView: View {
         }
     }
 
-    /// Track count for real displayable content: the selected source's scan
-    /// result, the curated collection size (Phase 3), or the playlist's
-    /// stored entry count (Phase 4 — unavailable entries stay visible, so
-    /// they are counted like All My Music counts them).
-    private var headerTrackCount: Int? {
+    /// feat/playlist-header refinement: ONE shared statistics projection for
+    /// all three table contexts. Every header summarizes the rows ITS OWN
+    /// table renders — no second scan, no duplicated state:
+    /// - `.source` → the source's scanned `[Track]`s (`viewModel`),
+    /// - `.myMusic` → the resolved collection rows (`collections`, offline
+    ///   entries included),
+    /// - `.playlist` → the playlist's resolved rows (`playlists`).
+    /// Recomputed on every render: the observed `viewModel`, `collections`
+    /// and `playlists` models drive the updates, so the header follows
+    /// entry and metadata changes without extra state. `nil` only when
+    /// there is nothing to summarize (no selection, or a stale selection
+    /// whose playlist no longer exists — the defensive empty state covers
+    /// that case).
+    private var headerStats: TrackListHeaderStats? {
         switch navigation.selection {
         case .source(let id):
-            return viewModel.sourceTracks(for: id).count
+            return TrackListHeaderStats(rows: viewModel.sourceTracks(for: id))
         case .myMusic:
-            return collections.myMusicCount
+            return TrackListHeaderStats(rows: collections.myMusicRows(using: viewModel))
         case .playlist(let id):
-            return playlists.playlist(withID: id)?.trackRefs.count
+            guard playlists.playlist(withID: id) != nil else { return nil }
+            return TrackListHeaderStats(rows: playlists.rows(for: id, using: viewModel))
         case nil:
             return nil
         }

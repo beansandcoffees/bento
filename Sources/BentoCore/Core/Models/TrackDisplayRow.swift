@@ -13,6 +13,11 @@ public protocol TrackDisplayRow: Identifiable, Hashable, Sendable where ID == UU
     var album: String? { get }
     /// Formatted duration, or "—" when not known for this row.
     var durationText: String { get }
+    /// RAW duration in seconds as read from the metadata (nil when this row
+    /// has no track object behind it). The consumer (header statistics)
+    /// filters non-finite and non-positive values; this property only
+    /// exposes the value — no formatting, no filtering, no I/O.
+    var knownDuration: Double? { get }
     /// Persistent `(sourceID, relativePath)` identity for membership matching;
     /// nil when the producer of the row could not determine a source root.
     var stableRef: TrackRef? { get }
@@ -33,4 +38,5 @@ extension Track: TrackDisplayRow {
     public var isAvailableForDisplay: Bool { true }
     public var availabilityDescription: String? { nil }
     public var artworkFileURL: URL? { fileURL }
+    public var knownDuration: Double? { duration }
 }
