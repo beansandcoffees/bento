@@ -286,7 +286,7 @@ final class M7TableSurfaceController {
             // Coordinates of a layer-backed flipped view are flipped as
             // well (verified in the isolated runtime session: the hairline
             // sits at the row's bottom edge, not at its top).
-            ruleLayer.isHidden = geometricRow != lastRow || geometricRow < 0
+            ruleLayer.isHidden = geometricRow == lastRow || geometricRow < 0
             // Appearance changes re-resolve the dynamic rule color too —
             // the layer captured the color at creation time, so a stale
             // Light/Dark hairline would otherwise survive a theme switch
