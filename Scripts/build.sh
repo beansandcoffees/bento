@@ -82,6 +82,8 @@ cat > "$PLIST" <<EOF
 	<string>$EXECUTABLE</string>
 	<key>CFBundleIdentifier</key>
 	<string>$BUNDLE_ID</string>
+	<key>CFBundleIconFile</key>
+	<string>AppIcon</string>
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
 	<key>CFBundleName</key>
@@ -119,6 +121,40 @@ if [ ! -d "$BENTO_BUNDLE" ]; then
 fi
 rm -rf "$RESOURCES_DIR/bento_bento.bundle"
 cp -R "$BENTO_BUNDLE" "$RESOURCES_DIR/"
+
+# --- App icon (M7 release metadata) ----------------------------------------------
+# The release icon is packaged from the SUPPLIED source PNG
+# (Assets/AppIcon.png, 1024×1024 with transparency). `sips` renders every
+# classic .iconset size (alpha and aspect ratio preserved, square source),
+# `iconutil` compiles them into ONE `AppIcon.icns`. Both stay in the build
+# output for reproducibility; the .icns is copied into the .app's Resources
+# and registered via CFBundleIconFile (Info.plist above) BEFORE signing.
+echo "▶ Generating app icon (AppIcon.icns)"
+ICON_PNG="Assets/AppIcon.png"
+ICONSET_DIR="$BUILD_DIR/AppIcon.iconset"
+ICNS_PATH="$BUILD_DIR/AppIcon.icns"
+if [ ! -f "$ICON_PNG" ]; then
+  echo "ERROR: app icon source not found at $ICON_PNG" >&2
+  exit 1
+fi
+rm -rf "$ICONSET_DIR" "$ICNS_PATH"
+mkdir -p "$ICONSET_DIR"
+icon_render() { # <pixels> <iconset filename>
+  sips -s format png -z "$1" "$1" "$ICON_PNG" --out "$ICONSET_DIR/$2" >/dev/null
+}
+icon_render 16   "icon_16x16.png"
+icon_render 32   "icon_16x16@2x.png"
+icon_render 32   "icon_32x32.png"
+icon_render 64   "icon_32x32@2x.png"
+icon_render 128  "icon_128x128.png"
+icon_render 256  "icon_128x128@2x.png"
+icon_render 256  "icon_256x256.png"
+icon_render 512  "icon_256x256@2x.png"
+icon_render 512  "icon_512x512.png"
+icon_render 1024 "icon_512x512@2x.png"
+iconutil -c icns "$ICONSET_DIR" -o "$ICNS_PATH"
+[ -f "$ICNS_PATH" ] || { echo "ERROR: iconutil failed to create $ICNS_PATH" >&2; exit 1; }
+cp "$ICNS_PATH" "$RESOURCES_DIR/AppIcon.icns"
 
 # --- Ad-hoc code signing ---------------------------------------------------------
 echo "▶ Ad-hoc code signing"
