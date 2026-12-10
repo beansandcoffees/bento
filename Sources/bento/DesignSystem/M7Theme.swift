@@ -128,9 +128,10 @@ enum M7Type {
     /// "Meta Infos": 12 pt, Regular.
     static var metaInfo: Font { regular(12) }
 
-    /// Playbar "Area Titles" (Current Song / Music Controls): M7 iteration 3
-    /// raises the documented 8 pt to 12 pt Medium per product decision.
-    static var playbarAreaTitle: Font { medium(12) }
+    /// Playbar "Area Titles" (Current Song / Music Controls): first playbar
+    /// layout pass — IBM Plex Mono Regular at 12 pt (was 12 pt Medium; the
+    /// Regular face keeps the titles lighter above the card surface).
+    static var playbarAreaTitle: Font { regular(12) }
 
     /// Playbar/list "Song": 12 pt, Regular.
     static var song: Font { regular(12) }
@@ -265,8 +266,9 @@ enum M7Layout {
     static let sidebarLibraryGap: CGFloat = 24
 
     /// Gap between the library card and the player heading group — review
-    /// value.
-    static let libraryPlayerGap: CGFloat = 20
+    /// value (first playbar layout pass: 20 → 28 pt, the track list keeps
+    /// the remaining height).
+    static let libraryPlayerGap: CGFloat = 28
 
     /// Target table row pitch (populated row height incl. spacing). The
     /// pitch is enforced by the CELL content (minHeight), because SwiftUI
