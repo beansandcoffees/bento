@@ -256,6 +256,19 @@ final class M7TableSurfaceController {
     static func syncRowSurface(_ table: NSTableView) {
         let selected = table.selectedRowIndexes
         let lastRow = table.numberOfRows - 1
+        // The rule color is a dynamic NSColor resolved ONCE per pass against
+        // the TABLE's effective appearance. Calling `.cgColor` outside a
+        // drawing context resolves the dynamic provider against the stale
+        // thread-local `NSAppearance.current` (still the previous theme in
+        // the effectiveAppearance KVO callback and in the guard timer), so
+        // an in-app Light↔Dark switch kept the old hairline color until
+        // relaunch. `performAsCurrentDrawingAppearance` (same signature the
+        // header-contrast tests already use) pins the resolution to the
+        // appearance every refresh path runs under, regardless of context.
+        var ruleColor = NSColor.clear.cgColor
+        table.effectiveAppearance.performAsCurrentDrawingAppearance {
+            ruleColor = M7Color.rowSeparatorCG.cgColor
+        }
         for rowView in realizedRowViews(of: table) {
             if !rowView.wantsLayer { rowView.wantsLayer = true }
             guard let layer = rowView.layer else { continue }
@@ -277,7 +290,7 @@ final class M7TableSurfaceController {
             } else {
                 ruleLayer = CALayer()
                 ruleLayer.name = "m7RowRule"
-                ruleLayer.backgroundColor = M7Color.rowSeparatorCG.cgColor
+                ruleLayer.backgroundColor = ruleColor
                 ruleLayer.allowsEdgeAntialiasing = false
                 layer.addSublayer(ruleLayer)
             }
@@ -290,9 +303,9 @@ final class M7TableSurfaceController {
             // Appearance changes re-resolve the dynamic rule color too —
             // the layer captured the color at creation time, so a stale
             // Light/Dark hairline would otherwise survive a theme switch
-            // until the view is recreated. Compare-then-write keeps the
-            // frequent passes idempotent.
-            let ruleColor = M7Color.rowSeparatorCG.cgColor
+            // until the view is recreated. The color was resolved against
+            // the table's effective appearance above; compare-then-write
+            // keeps the frequent passes idempotent.
             if ruleLayer.backgroundColor != ruleColor {
                 ruleLayer.backgroundColor = ruleColor
             }
