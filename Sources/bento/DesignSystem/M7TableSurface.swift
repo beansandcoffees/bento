@@ -418,7 +418,28 @@ final class M7TableHeaderView: NSTableHeaderView {
             )
             if !title.string.isEmpty {
                 let size = title.size()
-                let origin = NSPoint(x: rect.minX + 4, y: rect.midY - size.height / 2)
+                // M8 refinement: the centered track-number column marks its
+                // title with "#"; its cells are centered + shifted by
+                // `trackNumberShift`, so the header draws on the IDENTICAL
+                // horizontal axis (same shift, centered on the column
+                // rect). Vertical centering is shared by all titles.
+                //
+                // Alignment refinement pass: the Title header keeps its
+                // historical `minX + 4` (the title CELL text is padded onto
+                // that same axis via `trackTitleTextInset`), while
+                // Artist/Album/Duration draw at the cell text's own axis
+                // (`tableHeaderTextInset`) so each header sits flush with
+                // the values below it.
+                let isNumberColumn = title.string == "#"
+                let headerX: CGFloat = title.string == "Title"
+                    ? rect.minX + 4
+                    : rect.minX + M7Layout.tableHeaderTextInset
+                let origin: NSPoint = isNumberColumn
+                    ? NSPoint(
+                        x: rect.midX - size.width / 2 + M7Layout.trackNumberShift,
+                        y: rect.midY - size.height / 2
+                    )
+                    : NSPoint(x: headerX, y: rect.midY - size.height / 2)
                 title.draw(at: origin)
             }
         }

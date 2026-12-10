@@ -59,6 +59,7 @@ public struct MyMusicRow: TrackDisplayRow, Sendable {
     public var durationText: String { track?.durationText ?? "—" }
     public var stableRef: TrackRef? { ref }
     public var isAvailableForDisplay: Bool { track != nil }
+    public var artworkFileURL: URL? { track?.fileURL }
 
     public var availabilityDescription: String? {
         guard track == nil else { return nil }

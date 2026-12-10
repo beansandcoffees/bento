@@ -623,6 +623,25 @@ struct TrackListView<Row: TrackDisplayRow>: View {
     }
 
     @StateObject private var selection = TableRowSelection()
+    /// Row-thumbnail cache for the cover column (M8). Independent of the
+    /// playbar's `NowPlayingArtworkStore`: keyed per track id, small bounded
+    /// thumbnails, deduplicated and concurrency-limited for fast scrolling.
+    @StateObject private var artworkCache = TrackArtworkCache()
+
+    /// 1-based list position by display row id, derived from the CURRENTLY
+    /// displayed order (the `rows` array is the order: Songs/My Music keep
+    /// stored insertion order, playlists the saved order, sources are
+    /// filename-sorted at publish time). This is a list position, NOT the
+    /// track number from audio metadata. First duplicate id wins (ids are
+    /// unique in all three contexts; the guard keeps the map total anyway).
+    private var positionsByID: [UUID: Int] {
+        var result: [UUID: Int] = [:]
+        result.reserveCapacity(rows.count)
+        for (index, row) in rows.enumerated() where result[row.id] == nil {
+            result[row.id] = index + 1
+        }
+        return result
+    }
 
     var body: some View {
         // M7 iterations 2/3: the native table blends into the themed
@@ -631,10 +650,35 @@ struct TrackListView<Row: TrackDisplayRow>: View {
         // by stable SwiftUI-drawn rules and the shared Vermilion selection
         // fill), generous 42 pt row height. Styling only; selection,
         // context menus and playback behavior untouched.
-        Table(rows, selection: Binding(
+        // M8 pass: two new list columns (# position, cover artwork) lead
+        // the table ahead of the existing indicator pair.
+        let positions = positionsByID
+        return Table(rows, selection: Binding(
             get: { selection.id },
             set: { selection.id = $0 }
         )) {
+            TableColumn("#") { row in
+                surfacedCell(row, alignment: .center) {
+                    Text("\(positions[row.id, default: 0])")
+                        .font(M7Type.song)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        // Refinement pass: the numbers sit slightly right of
+                        // the column center; the “#” header is drawn on the
+                        // SAME shifted axis by M7TableHeaderView, so header
+                        // and number centers stay aligned for every digit
+                        // count. Drawing shift only, layout unchanged.
+                        .offset(x: M7Layout.trackNumberShift)
+                }
+            }
+            // Compact 34 pt start; grows to at most 44 pt for 5-digit list
+            // positions and stops there, so the flexible text columns keep
+            // every surplus point (Title priority).
+            .width(
+                min: M7Layout.trackNumberColumnMin,
+                ideal: M7Layout.trackNumberColumnMin,
+                max: M7Layout.trackNumberColumnMax
+            )
             TableColumn("") { row in
                 surfacedCell(row, alignment: .center) {
                     playingIndicator(for: row)
@@ -653,6 +697,17 @@ struct TrackListView<Row: TrackDisplayRow>: View {
                 }
             }
             .width(16)
+            TableColumn("") { row in
+                surfacedCell(row, alignment: .center) {
+                    TrackCoverCell(
+                        rowID: row.id,
+                        stableRef: row.stableRef,
+                        fileURL: row.artworkFileURL,
+                        cache: artworkCache
+                    )
+                }
+            }
+            .width(M7Layout.trackCoverColumnWidth)
             TableColumn("Title") { row in
                 surfacedCell(row) {
                     Text(row.displayTitle)
@@ -661,6 +716,13 @@ struct TrackListView<Row: TrackDisplayRow>: View {
                             ? M7Color.textPrimary
                             : Color.secondary)
                         .lineLimit(1)
+                        // Alignment refinement: the Title header stays at its
+                        // historical minX + 4; the cell text is padded onto
+                        // that SAME axis (padding, not offset, so the
+                        // truncation boundary moves with the text and long
+                        // titles always truncate INSIDE their cell). Also
+                        // widens the visible cover→title gap.
+                        .padding(.leading, M7Layout.trackTitleTextInset)
                 }
             }
             // M7 final: explicit column minimums — the flexible columns
@@ -669,6 +731,10 @@ struct TrackListView<Row: TrackDisplayRow>: View {
             // (860 pt) and the cells can never push the window content into
             // overflow (evidence: artist text colliding into the album
             // column at narrow widths).
+            // M8 pass: the two fixed lead columns (# + cover, 34 + 38 pt)
+            // add 72 pt of fixed width; Artist/Album give up their surplus
+            // first (ideal 150 → 140) so Title and Duration keep their
+            // priority at the 860 pt window minimum.
             .width(min: 70, ideal: 220)
             TableColumn("Artist") { row in
                 surfacedCell(row) {
@@ -678,7 +744,7 @@ struct TrackListView<Row: TrackDisplayRow>: View {
                         .lineLimit(1)
                 }
             }
-            .width(min: 70, ideal: 150)
+            .width(min: 70, ideal: 140)
             TableColumn("Album") { row in
                 surfacedCell(row) {
                     Text(row.album ?? "—")
@@ -687,7 +753,7 @@ struct TrackListView<Row: TrackDisplayRow>: View {
                         .lineLimit(1)
                 }
             }
-            .width(min: 70, ideal: 150)
+            .width(min: 70, ideal: 140)
             TableColumn("Duration") { row in
                 surfacedCell(row) {
                     Text(row.durationText)

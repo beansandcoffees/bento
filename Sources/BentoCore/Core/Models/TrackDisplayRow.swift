@@ -16,6 +16,9 @@ public protocol TrackDisplayRow: Identifiable, Hashable, Sendable where ID == UU
     /// Persistent `(sourceID, relativePath)` identity for membership matching;
     /// nil when the producer of the row could not determine a source root.
     var stableRef: TrackRef? { get }
+    /// Location of the row's embedded artwork for the cover column; nil ⇒ the
+    /// cell shows the placeholder (no file, or the row is not resolvable).
+    var artworkFileURL: URL? { get }
     /// false ⇒ the file behind this row is currently not resolvable. Such rows
     /// stay visible, are marked with an availability warning, and never start
     /// playback.
@@ -29,4 +32,5 @@ public protocol TrackDisplayRow: Identifiable, Hashable, Sendable where ID == UU
 extension Track: TrackDisplayRow {
     public var isAvailableForDisplay: Bool { true }
     public var availabilityDescription: String? { nil }
+    public var artworkFileURL: URL? { fileURL }
 }

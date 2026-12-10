@@ -275,7 +275,9 @@ enum M7Layout {
     /// `Table` derives the actual row height from the cell content and
     /// overrides AppKit's `rowHeight` — this value is the one true pitch
     /// used by the cells AND the decorative rule rhythm below the last row.
-    static let tableRowPitch: CGFloat = 42
+    /// M8 refinement: 42 → 50 pt so the 36 pt cover artwork breathes (7 pt
+    /// each side) and the rows share the header band's 50 pt rhythm exactly.
+    static let tableRowPitch: CGFloat = 50
 
     /// Sticky header band height: approximately one track row (the rows
     /// render at ~50 pt; the header band matches that rhythm so the header
@@ -285,7 +287,10 @@ enum M7Layout {
     /// Horizontal position of the playback indicator, expressed as a shift
     /// from the leading column's center. The leading column is 34 pt wide,
     /// so the icon center sits at 17 + 8 = 25 pt from the table's left edge
-    /// — exactly +12 pt from the original centered position (13 pt) and
+    /// (since the M8 track-number column was added BEFORE it, the absolute
+    /// distance from the table's left edge grew by that column's width —
+    /// the offset itself stays relative to the column and is unchanged).
+    /// Exactly +12 pt from the original centered position (13 pt) and
     /// +5 pt from the +7 pt review build (20 pt). All indicator states
     /// (playing / paused / loading) share ONE center — the offset is
     /// applied at the shared call site. The column pair was resized
@@ -294,6 +299,47 @@ enum M7Layout {
     /// ≈1.75 pt margin, and the checkmark (≈8.5 pt) and availability
     /// warning (≈13.5 pt) both fit the 16 pt status column.
     static let trackIndicatorOffset: CGFloat = 8
+
+    /// Cover column geometry (M8 track-list columns, refinement pass): the
+    /// square artwork is 36 pt (7 pt breathing room each side inside the
+    /// 50 pt row pitch; 108 px are needed @3x Retina, so the row thumbnails
+    /// decode bounded at 120 px — see `TrackArtworkCache`), the column gives
+    /// it 48 pt (≈6 pt insets, aiming for ≈12 pt of visible space between
+    /// the cover edge and the title text incl. the native cell inset), and
+    /// the radius stays proportionally smaller than the playbar's 5 pt at
+    /// 52–68 pt.
+    static let trackCoverSize: CGFloat = 36
+    static let trackCoverCornerRadius: CGFloat = 4
+    static let trackCoverColumnWidth: CGFloat = 48
+
+    /// Track-number column: compact 34 pt start (matching the indicator
+    /// column), allowed to grow to 44 pt for 5-digit list positions without
+    /// competing for surplus width (the flexible text columns keep it).
+    static let trackNumberColumnMin: CGFloat = 34
+    static let trackNumberColumnMax: CGFloat = 44
+
+    /// Refinement pass: the row numbers sit slightly right of their column
+    /// center. The SAME shift applies to the centered “#” header title (the
+    /// header view draws it on the identical horizontal axis), so the header
+    /// stays aligned with the number cells for every digit count. Drawing
+    /// shift only — it never changes layout or column geometry.
+    static let trackNumberShift: CGFloat = 6
+
+    /// Header draw offset for Artist/Album/Duration: the cell text starts at
+    /// SwiftUI's internal cell-content inset (not in our source; ≈2 pt), so
+    /// the header must draw at the SAME offset to sit flush with the values
+    /// below. The old hardcoded `+4` overhung every value. Start value —
+    /// visually tunable.
+    static let tableHeaderTextInset: CGFloat = 2
+
+    /// Leading padding of the Title CELL text: the Title header stays at its
+    /// historical `minX + 4`, so the text is padded to that same axis. This
+    /// widens the visible cover→title gap by the padding amount. Padding
+    /// (not offset) so the truncation boundary moves with the text and long
+    /// titles always truncate INSIDE their cell. Start value — visually
+    /// tunable; keep it = 4 − tableHeaderTextInset while the Title header
+    /// stays at +4.
+    static let trackTitleTextInset: CGFloat = 2
 
     /// M7 final: wordmark width in the sidebar footer (raised from the
     /// documented 62 px starting width per product decision; the SVG
